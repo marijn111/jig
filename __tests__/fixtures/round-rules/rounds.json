@@ -1,0 +1,30 @@
+{
+  "round1": [
+    { "id": "r1opus", "end": 60, "agent": "code-review", "model": "claude-opus-5-5", "verdict": "CHANGES_REQUESTED", "blockers": ["src.ts:2 — mean() divides by zero on an empty list"], "should_fix": [] },
+    { "id": "r1sonnet", "end": 80, "agent": "code-review", "model": "claude-sonnet-5-5", "verdict": "PASS", "blockers": [], "should_fix": [] },
+    { "id": "r1haiku", "end": 40, "agent": "code-review", "model": "claude-haiku-5-5", "verdict": "PASS", "blockers": [], "should_fix": [] },
+    { "id": "r1design", "end": 70, "agent": "design-review", "model": "claude-opus-5-5", "verdict": "PASS", "blockers": [], "should_fix": [] }
+  ],
+  "rerun": { "id": "r2default", "agent": "code-review", "model": "claude-opus-5-5", "verdict": "PASS", "blockers": [], "should_fix": [] },
+  "quiet": {
+    "id": "r2quiet",
+    "agent": "code-review",
+    "model": "claude-opus-5-5",
+    "verdict": "CHANGES_REQUESTED",
+    "blockers": [],
+    "should_fix": ["src.ts:2 — name the empty-list case in the function's doc", "src.ts:1 — export the type of the input"]
+  },
+  "medium": {
+    "id": "m1",
+    "agent": "code-review",
+    "model": "claude-opus-5-5",
+    "verdict": "CHANGES_REQUESTED",
+    "blockers": [],
+    "should_fix": ["src.ts:2 — name the empty-list case in the function's doc", "src.ts:1 — export the type of the input"]
+  },
+  "files": {
+    "before": "export const mean = (xs: number[]) =>\n  xs.reduce((a, b) => a + b, 0) / xs.length;\n",
+    "after": "export const mean = (xs: number[]) =>\n  xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;\n",
+    "later": "export const mean = (xs: number[]) =>\n  xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : Number.NaN;\n"
+  }
+}

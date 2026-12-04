@@ -1,0 +1,21 @@
+{
+  "config": { "rootDir": "/home/runner/work/app/app/e2e" },
+  "suites": [
+    {
+      "title": "authenticated/dashboard.spec.ts",
+      "file": "authenticated/dashboard.spec.ts",
+      "specs": [
+        { "title": "dashboard loads", "ok": true, "tests": [{ "projectName": "authenticated", "status": "expected", "results": [{ "status": "passed" }] }] }
+      ]
+    },
+    {
+      "title": "authenticated/index-sets.spec.ts",
+      "file": "authenticated/index-sets.spec.ts",
+      "specs": [
+        { "title": "index sets page", "ok": true, "tests": [{ "projectName": "authenticated", "status": "skipped", "results": [] }] }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": { "expected": 1, "unexpected": 0, "flaky": 0, "skipped": 1 }
+}

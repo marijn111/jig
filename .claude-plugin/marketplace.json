@@ -1,0 +1,16 @@
+{
+  "name": "jig",
+  "owner": {
+    "name": "marijn111"
+  },
+  "metadata": {
+    "description": "The jig plugin: DoD-driven agentic engineering for Claude Code, served from the root of this repository."
+  },
+  "plugins": [
+    {
+      "name": "jig",
+      "source": "./",
+      "description": "DoD-driven agentic engineering core: planning and implementation commands, reviewer agents, generic skills, hooks, DoD tooling and CI workflow templates."
+    }
+  ]
+}

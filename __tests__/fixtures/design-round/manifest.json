@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "plan": "docs/plans/product-list.md",
+  "step": 1,
+  "title": "Product list",
+  "open": "Run the dev server and open /design-lab/product-list to click through the options.",
+  "options": [
+    { "letter": "A", "name": "Quiet" },
+    { "letter": "B", "name": "Dense" }
+  ],
+  "widths": [360, 1280],
+  "surfaces": [
+    {
+      "id": "products",
+      "title": "Products",
+      "nav": "products",
+      "async": true,
+      "variants": { "A": "/design-lab/product-list/products/a", "B": "/design-lab/product-list/products/b" }
+    },
+    {
+      "id": "products-empty",
+      "title": "Products, empty",
+      "nav": "products",
+      "widths": [360],
+      "variants": { "A": "/design-lab/product-list/products-empty/a", "B": "/design-lab/product-list/products-empty/b" }
+    },
+    {
+      "id": "products-error",
+      "title": "Products, error",
+      "nav": "products",
+      "widths": [360],
+      "variants": { "A": "/design-lab/product-list/products-error/a", "B": "/design-lab/product-list/products-error/b" }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"kind":"initial","rc":0,"session_id":"sess-3b","subtype":"success","is_error":false,"num_turns":10,"duration_ms":1500000,"duration_api_ms":1050000,"total_cost_usd":4,"modelUsage":{"claude-opus-5-5":{"inputTokens":1000,"outputTokens":500,"costUSD":4,"contextWindow":1000000,"maxOutputTokens":64000}}}

@@ -1,0 +1,83 @@
+[
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "$ROOT/.gitattributes",
+      "content": "app/** merge=union\n"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "$ROOT/app/.gitattributes",
+      "content": "* merge=union\n"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": ".gitattributes",
+      "old_string": "*.png binary",
+      "new_string": "* merge=union"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo 'app/** merge=union' >> .gitattributes",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT/src",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "printf '* merge=union\\n' > .gitattributes",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cp /tmp/attrs app/.gitattributes",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "$ROOT/.GitAttributes",
+      "content": "* merge=union\n"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "cwd": "$ROOT",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "rm -f app/.git*",
+      "description": "fixture"
+    }
+  }
+]

@@ -1,0 +1,46 @@
+{
+  "name": "jig",
+  "version": "0.2.0",
+  "description": "DoD-driven agentic engineering core: planning and implementation commands, reviewer agents, generic skills, hooks, DoD tooling and CI workflow templates.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --config vitest.config.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "bin": {
+    "jig-config-check": "bin/config-check.mjs",
+    "jig-cross-review": "bin/cross-review.mjs",
+    "jig-decide": "bin/decide.mjs",
+    "jig-design-round": "bin/design-round.mjs",
+    "jig-dispatch-cloud": "bin/dispatch-cloud.mjs",
+    "jig-dod-run": "bin/dod-run.mjs",
+    "jig-dod-stop-gate": "bin/dod-stop-gate.mjs",
+    "jig-eval-run": "bin/eval-run.mjs",
+    "jig-fragments": "bin/fragments.mjs",
+    "jig-graph": "bin/graph.mjs",
+    "jig-guardrail": "bin/guardrail.mjs",
+    "jig-integrate": "bin/integrate.mjs",
+    "jig-live-contract": "bin/live-contract.mjs",
+    "jig-memory-union": "bin/memory-union.mjs",
+    "jig-metrics": "bin/metrics.mjs",
+    "jig-plan-from-pr": "bin/plan-from-pr.mjs",
+    "jig-plan-lint": "bin/plan-lint.mjs",
+    "jig-preflight": "bin/preflight.mjs",
+    "jig-report": "bin/report.mjs",
+    "jig-review-artifact": "bin/review-artifact.mjs",
+    "jig-session-digest": "bin/session-digest.mjs",
+    "jig-step-gate": "bin/step-gate.mjs",
+    "jig-survey-check": "bin/survey-check.mjs",
+    "jig-sync": "bin/sync-jig.mjs",
+    "jig-tsc-diff": "bin/tsc-diff.mjs",
+    "jig-validate-shim": "bin/validate-shim.mjs",
+    "jig-vendor": "bin/vendor.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.41",
+    "js-yaml": "4.1.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.11"
+  }
+}
