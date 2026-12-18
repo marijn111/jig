@@ -220,8 +220,8 @@ export function mergeStep(root, ref, message, idArgs = identity(root), { memoryD
   return { status: "conflict", paths, reason: paths.length ? `conflicts in ${paths.join(", ")}` : clean(merge.err || merge.out, 300) || "the merge failed" };
 }
 
-export function escalationEntry(step, question, options, fallback, consequence, see) {
-  return `- **(Step ${step})** ${question} · options: ${options.join("; ")} · default: ${fallback} · consequence: ${consequence}${see ? ` · see: ${see}` : ""} · status: open`;
+export function escalationEntry(step, question, options, fallback, consequence, see, kind) {
+  return `- **(Step ${step})** ${question} · options: ${options.join("; ")} · default: ${fallback} · consequence: ${consequence}${kind ? ` · kind: ${kind}` : ""}${see ? ` · see: ${see}` : ""} · status: open`;
 }
 
 export function seePathProblem(see) {
@@ -274,7 +274,7 @@ export function escalationFragment(body, planText, step, exists = () => false) {
       const why = seePathProblem(e.see) ?? (exists(e.see) ? null : "names no file in the repository");
       if (why) return fail(`the entry on escalations.md line ${e.start} has see: ${clean(e.see, 120)}, which ${why}`);
     }
-    entries.push({ question: questionKey(e.question), options: e.options.map(o => `${o.letter} — ${clean(o.text, 300)}`), fallback: e.options.some(o => o.letter === e.default) ? e.default : e.options[0].letter, consequence: clean(e.consequence ?? "the step stays undone", 300), ...(e.see === null ? {} : { see: e.see }) });
+    entries.push({ question: questionKey(e.question), options: e.options.map(o => `${o.letter} — ${clean(o.text, 300)}`), fallback: e.options.some(o => o.letter === e.default) ? e.default : e.options[0].letter, consequence: clean(e.consequence ?? "the step stays undone", 300), ...(e.kind === undefined ? {} : { kind: e.kind }), ...(e.see === null ? {} : { see: e.see }) });
   }
   if (entries.length > MAX_WORKER_ESCALATIONS) return fail(`escalations.md holds ${entries.length} open questions; at most ${MAX_WORKER_ESCALATIONS} are asked at once`);
   return { entries, problem: null };
@@ -287,7 +287,7 @@ export function escalationFragment(body, planText, step, exists = () => false) {
  */
 export function checkedEscalations(body, planText, step, exists) {
   const { entries, problem } = escalationFragment(body, planText, step, exists);
-  const lines = problem ? [] : entries.map(e => escalationEntry(step, e.question, e.options, e.fallback, e.consequence, e.see));
+  const lines = problem ? [] : entries.map(e => escalationEntry(step, e.question, e.options, e.fallback, e.consequence, e.see, "question"));
   return { body: lines.map(l => `${l}\n`).join(""), entries: lines, problem };
 }
 
@@ -301,7 +301,7 @@ export function workerEscalations(root, { ref, plan, step, known, why }) {
   if (!file) return { asked: [], problem: null };
   if (!REGULAR.has(file.mode)) return { asked: [], problem: "escalations.md is not a regular file" };
   const { entries, problem } = escalationFragment(file.text, known, step, isTreeFile(root, ref));
-  return { asked: entries.map(e => escalationEntry(step, `${e.question} (The worker stopped: ${clean(why, 200)}.)`, e.options, e.fallback, e.consequence, e.see)), problem };
+  return { asked: entries.map(e => escalationEntry(step, `${e.question} (The worker stopped: ${clean(why, 200)}.)`, e.options, e.fallback, e.consequence, e.see, "question")), problem };
 }
 
 /** `{ mode, text }` of `rel` in the tree of `rev`, or null when no blob sits there. */
@@ -406,10 +406,10 @@ export function gradeEscalations(grade, { owner, waveName, branch, redispatch })
     const line = Number.isInteger(l.line) ? l.line : "?";
     return escalationEntry(step, `After ${waveName} was integrated, DoD line ${line} is ${l.status} (${clean(l.kind ?? "?", 20)}: \`${clean(l.command ?? l.expected ?? "")}\`; got: ${clean(l.got, 160)}).`,
       [`A — fix it on ${branch}, then dispatch the next wave`, `B — revert the merge that broke it and the stamp commit after it on ${branch}, then ${redispatch}`],
-      "A", `the run stops after ${waveName} until the line is green`);
+      "A", `the run stops after ${waveName} until the line is green`, null, "dod-red");
   });
   if (lines.length > MAX_GRADE_ESCALATIONS) {
-    entries.push(escalationEntry(owner, `${lines.length - MAX_GRADE_ESCALATIONS} more DoD lines are red after ${waveName}.`, [`A — grade ${branch} with dod-run and fix them`], "A", "the run stops until they are green"));
+    entries.push(escalationEntry(owner, `${lines.length - MAX_GRADE_ESCALATIONS} more DoD lines are red after ${waveName}.`, [`A — grade ${branch} with dod-run and fix them`], "A", "the run stops until they are green", null, "dod-red"));
   }
   return entries;
 }
@@ -458,7 +458,7 @@ export async function integrate(opts) {
     if (report.base.status === "conflict") {
       escalate(escalationEntry(steps[0] ?? 0, `Merging ${remote}/${mergeBase} into ${branch} stopped: ${report.base.reason}.`,
         [`A — merge ${remote}/${mergeBase} into ${branch} by hand, then ${redispatch}`, `B — go on without it; a worker that merged it may be refused for the plan or .gitattributes edits it brings`],
-        "A", `the workers merged ${remote}/${mergeBase} and ${branch} did not`));
+        "A", `the workers merged ${remote}/${mergeBase} and ${branch} did not`, null, "conflict"));
     }
   }
 
@@ -484,14 +484,14 @@ export async function integrate(opts) {
       if (asked.length) continue;
       escalate(escalationEntry(step, `Step ${step} did not finish in ${waveName}: ${why}${problem ? `; the question its worker left could not be asked: ${clean(problem)}` : ""}.`,
         [`A — read the worker's run log and its \`anvil-step-${step}\` artifact, then ${redispatch}`, `B — run Step ${step} by hand on ${branch}`],
-        "A", `no step that depends on Step ${step} runs until it is done`));
+        "A", `no step that depends on Step ${step} runs until it is done`, null, "infra"));
       continue;
     }
     const got = fetch ? git(root, ["fetch", "-q", remote, `+refs/heads/${worker}:${ref}`]) : git(root, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
     if (got.code !== 0) {
       const reason = `${worker} is not on ${remote}${got.err ? ` (${clean(got.err)})` : ""}`;
       report.steps.push({ step, status: "failed", reason });
-      escalate(escalationEntry(step, `Step ${step} succeeded, but ${reason}.`, [`A — push ${worker} again, then ${redispatch}`, `B — ${redispatch} to run Step ${step} again`], "A", `Step ${step} stays unmerged`));
+      escalate(escalationEntry(step, `Step ${step} succeeded, but ${reason}.`, [`A — push ${worker} again, then ${redispatch}`, `B — ${redispatch} to run Step ${step} again`], "A", `Step ${step} stays unmerged`, null, "infra"));
       continue;
     }
     if (record?.source === "cloud") {
@@ -502,7 +502,7 @@ export async function integrate(opts) {
         report.steps.push({ step, status: "failed", reason });
         escalate(escalationEntry(step, `Step ${step}'s cloud worker reported DONE, but ${reason}.`,
           [`A — read the session (its URL is in the \`anvil-step-${step}\` artifact) and the commits on ${worker}; reset ${worker} to the head it named, or keep them and stamp Step ${step} by hand, then ${redispatch}`, `B — delete ${worker} and ${redispatch}, so Step ${step} runs again`],
-          "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+          "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "infra"));
         continue;
       }
     }
@@ -519,7 +519,7 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "refused", reason });
       escalate(escalationEntry(step, `Merging ${worker} was refused: ${reason}.`,
         [first, `B — review the attributes change, merge ${worker} into ${branch} by hand, and stamp Step ${step}`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
     const pre = git(root, ["rev-parse", "HEAD"]).out;
@@ -528,7 +528,7 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "conflict", paths: merged.paths, reason: merged.reason });
       escalate(escalationEntry(step, `Merging ${worker} into ${branch} stopped: ${merged.reason}.`,
         [`A — merge ${worker} into ${branch} by hand, resolve the conflict, stamp Step ${step}, then dispatch the next wave`, `B — delete ${worker} and ${redispatch}, so Step ${step} runs again on the integrated tree`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
     const landed = mergedAttributes(root, pre, attrTree);
@@ -538,7 +538,7 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "refused", reason });
       escalate(escalationEntry(step, `Merging ${worker} was undone: ${reason}.`,
         [`A — drop the attributes change from ${worker}, then ${redispatch}`, `B — review the attributes change, merge ${worker} into ${branch} by hand, and stamp Step ${step}`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
     const after = treeFile(root, "HEAD", plan);
@@ -552,7 +552,7 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "refused", reason });
       escalate(escalationEntry(step, `Merging ${worker} was undone: ${reason}.`,
         [`A — drop those plan edits on ${worker}, then ${redispatch}`, `B — merge ${worker} into ${branch} by hand if the edits are wanted, and stamp Step ${step}`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
     report.steps.push({ step, status: "merged", ...(merged.union ? { union: merged.union } : {}) });
@@ -575,7 +575,7 @@ export async function integrate(opts) {
       report.steps.find(s => s.step === step).status = "unfolded";
       escalate(escalationEntry(step, `Step ${step} is merged, but its fragments under ${fragmentDir(plan, step)}/ cannot be folded: ${clean(problem)}.`,
         [`A — fix the fragment on ${branch}, fold it with \`node jig/bin/fragments.mjs fold --plan ${plan} --step ${step}\`, and commit`, `B — delete the fragment and stamp Step ${step} by hand`],
-        "A", `Step ${step} stays unstamped, so later waves treat it as not done`));
+        "A", `Step ${step} stays unstamped, so later waves treat it as not done`, null, "infra"));
       continue;
     }
     asking = appendToChapter(asking, ESCALATIONS, fragments.escalations ?? "");
@@ -626,7 +626,7 @@ export function escalateGrade({ root, plan, grade, gradeResult, steps = [], wave
   if (!graded || (gradeResult !== "success" && !escalations.length)) {
     escalations.push(escalationEntry(owner, `The DoD grade of ${branch} after ${waveName} did not finish (job: ${clean(gradeResult || "none", 40)}${graded ? "" : "; no readable grade"}).`,
       [`A — read the grade job's log, fix what stopped it, then grade ${branch} with dod-run and dispatch the next wave`, `B — ${redispatch}`],
-      "A", `the run stops after ${waveName} with its DoD ungraded`));
+      "A", `the run stops after ${waveName} with its DoD ungraded`, null, "infra"));
   }
   const report = { plan, branch, wave, grade: graded ? clean(graded.verdict, 40) : null, escalations, verdict: escalations.length ? "ESCALATED" : "INTEGRATED" };
   if (escalations.length) {

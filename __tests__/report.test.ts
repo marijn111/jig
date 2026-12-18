@@ -98,7 +98,7 @@ function gradeFor(text: string) {
   };
 }
 
-type Report = { kind: string; body: string; dod: { verdict: string; green: boolean }; open: number; question: { step: number; options: { letter: string }[] } | null; written: boolean; text: string; title: string; issue: number | null };
+type Report = { kind: string; body: string; dod: { verdict: string; green: boolean }; open: number; question: { step: number; options: { letter: string }[]; kind: string | null } | null; written: boolean; text: string; title: string; issue: number | null };
 const build = (text: string, opts: Record<string, unknown>) => buildReport(text, { plan: PLAN, base: "dev", workers: "actions", maxParallel: "2", runUrl: RUN_URL, ...opts }) as unknown as Report;
 
 describe("report.mjs — the pull-request body", () => {
@@ -480,6 +480,7 @@ describe("report.mjs — the blocked report", () => {
     expect(top.filter(l => l.trim()).length).toBe(1 + 1 + MAX_OPTIONS + 1 + 2);
     expect(aboveFold(report.body)).not.toMatch(/Merging origin\/dev|\| D1|What changes/);
     expect(report.question?.step).toBe(2);
+    expect(report.question?.kind).toBeNull();
     expect(report.open).toBe(2);
   });
 
@@ -511,6 +512,9 @@ describe("report.mjs — the blocked report", () => {
     expect(stopped.kind).toBe("blocked");
     expect(stopped.written).toBe(true);
     expect(stopped.question?.step).toBe(0);
+    expect(stopped.question?.kind).toBe("infra");
+    expect(stopped.kind).toBe("blocked");
+    expect(stoppedEntry("x", { wave: 3, runUrl: null })).toMatch(/ · consequence: nothing runs until wave 3 is dispatched again · kind: infra · status: open$/);
     expect(aboveFold(stopped.body)).toContain("**Decision needed — the run:** The graph stopped in wave 3 before it recorded why: the integrate job ended failure.");
     expect(aboveFold(stopped.body)).toContain("Reply `/decide 0 A`");
     expect(stoppedEntry("x", { wave: null, runUrl: "javascript:alert(1)" })).not.toContain("javascript");

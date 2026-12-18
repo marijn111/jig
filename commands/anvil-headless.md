@@ -149,12 +149,14 @@ single-step mode it goes in `.jig/fragments/<slug>/s<n>/escalations.md`; outside
 plan's `## Escalations` chapter, before `## Residuals`:
 
 ```markdown
-- **(Step <n>)** <the question, answerable without opening the code> · options: A — <the option you recommend>; B — <the alternative> · default: A · consequence: <what stays stopped or breaks until someone answers> · status: open
+- **(Step <n>)** <the question, answerable without opening the code> · options: A — <the option you recommend>; B — <the alternative> · default: A · consequence: <what stays stopped or breaks until someone answers> · kind: question · status: open
 ```
 
 At most four options, each a capital letter followed by ` — `; the default is one of them;
-keep the whole entry on one line. To point the human at a file, put `· see: <repo-relative
-path>` right before `status:`. It must name a regular file in the merged tree (for a step that
+keep the whole entry on one line. `kind:` goes right after `consequence:` and is one of `infra`,
+`conflict`, `dod-red` or `question`; integrate writes it on its own entries and rewrites a
+worker's to `question`, so a worker writes `question`. To point the human at a file, put
+`· see: <repo-relative path>` after `kind:`, right before `status:`. It must name a regular file in the merged tree (for a step that
 did not finish, on your branch), in letters, digits, `.`, `_`, `-` and `/` only (at most 300
 characters, so no bracketed route path), with no empty, `.`, `..` or `.git` segment and nothing
 under `.jig/`, or the fold refuses the whole fragment; the blocked report links it on the integration branch when its checkout holds the file. Commit the fragment with whatever work you keep (`git add -A
@@ -480,7 +482,7 @@ shape. The project's side, where the round and its option pages live and the rul
    the lab's own index and chrome stay in it.
 7. **Leave the question** in your escalations fragment, in the contract's shape, with the
    manifest's option names and the note's recommendation as the default:
-   `- **(Step <n>)** Which design direction should the build follow? · options: A — <name>; B — <name> · default: <L> · consequence: the later steps wait · see: <round dir>/README.md · status: open`.
+   `- **(Step <n>)** Which design direction should the build follow? · options: A — <name>; B — <name> · default: <L> · consequence: the later steps wait · kind: question · see: <round dir>/README.md · status: open`.
    Then end `ANVIL_STEP_<n>_DONE`, not BLOCKED: the integrate job folds the question, stamps
    the step and stops the run on it, and the human's `/decide` resumes it at the next wave. A
    redo is attended (Design rounds in `/anvil`); never rebuild a round the plan already asked
