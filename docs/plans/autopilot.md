@@ -1,0 +1,431 @@
+# Implementation Plan: Autopilot — the graph recovers from its common stops on its own
+
+**Slug**: autopilot | **Date**: 2026-12-18 | **Sizing**: Deep | **Issue**: #7 | **Confidence**: Medium
+
+## Goal
+A plan runs from dispatch to a green pull request without a person, unless it meets a real question. Today four
+mechanical stops each need a person: a worker that hits a usage limit, a worker whose runner died, a merge conflict
+where two parallel steps only added lines, and the dispatch of a plan once its pull request merges. Each stop
+becomes either automatic or a precisely classified escalation. This is release 1 of the agent-factory programme
+(Mirava-B-V/mirava-app `docs/plans/agent-factory.md`, work packages W1 to W7).
+
+## End result
+- A worker that hits a usage limit waits in its job and resumes the same session when the reset falls within the
+  job's remaining time, at most twice and at most three hours each. Otherwise the step ends `limited`, and integrate
+  escalates it with the reset time and `kind: infra`.
+- A wave whose worker died with its runner (no record, no fragment, and the job log's last lines carry the runner's
+  shutdown message) is re-dispatched, at most twice. A retried wave pushes what merged, re-dispatches itself and does
+  nothing else: it grades nothing, posts no question and opens no pull request. A third death escalates as today.
+- A merge conflict where every conflicted hunk adds lines on both sides over an existing base, in a text file that is
+  not protected, generated or a lockfile, is union-merged by integrate. The union is named in the merge commit and the
+  run's notes, and the grade then runs on the merged tree as for any merge.
+- Every escalation line may carry `kind: infra | conflict | dod-red | question`, between `consequence` and `see`.
+  integrate's own escalations always carry one, and a worker's question is always `question`.
+- A source template may open with `# jig:requires <key>`; `sync-jig` skips it while that key is absent, null or
+  `false`.
+- A project that sets `ci.autoDispatch: true` gets a workflow that starts the graph when a pull request that only adds
+  one new plan merges into its base branch. An edit to an existing plan is dispatched by a person, as today. It starts nothing while the repository variable
+  `JIG_PAUSE` is set to any value.
+
+## Non-goals
+- Resuming after a reset that does not fit the job. The step stops `limited`; a scheduler that resumes after the
+  reset belongs to the sprint runner (R2).
+- Any model-session conflict resolver, and any per-session path allowlist in the guardrail. A conflict that is not
+  additions-only escalates as today.
+- Retrying a step that timed out, was cancelled, stopped with a record, or died alongside another escalation in the
+  same wave.
+- Rendering these templates into an adopter. An adopter gets them with its next `jig:update`, attended there.
+
+## Current state (verified)
+- The driver treats a usage limit as a hard failure. `is_transient` matches only the result text against a regex
+  (`driver/anvil-orchestrate-ci.sh:653`). A limit result matches nothing, so `run_resilient` returns 2 (`:688-689`)
+  and the step dies (`:843`) with no record. Records are written by `bin/step-gate.mjs:322` (with a
+  `termination`) and `bin/dod-stop-gate.mjs:167` (without one). Retries are capped at two with a
+  20-second clamp (`:129`, `:246`). The driver has no deadline of its own; the worker job's `timeout-minutes` is 350
+  (`ci/anvil-step.yml:59`).
+- The measured limit result (Mirava-B-V/mirava-app runs 47111100981 and 38280010124) is one JSON object with
+  `"type":"result"`, `"subtype":"success"`, `"is_error":true`, `"api_error_status":429`,
+  `"api_error":"usage_limit_reached"`, `"terminal_reason":"api_error"`, a `session_id`, and
+  `"result":"You've hit your weekly limit · resets 1am (UTC)"` (or `session limit · resets 5:10pm (UTC)`); the
+  process exits 1. A limit hit on the first request carries `num_turns` 1 and `total_cost_usd` 0.
+- integrate reads a step's record from `dod/step-<N>.json` and its `termination.decision` (`bin/integrate.mjs:124-141`).
+  A decision other than `done` is already reported as "its record's termination decision is …" (`:139`), and the
+  report skips non-`done` records (`bin/report.mjs:228-246`).
+- integrate knows two verdicts. Its job's check accepts only `0:INTEGRATED|1:ESCALATED` (`ci/anvil-graph.yml:402`).
+  Its CLI treats only `--no-fetch` and `--no-grade` as flags without a value (`bin/integrate.mjs:644`). A step that
+  did not finish escalates with option A "read the worker's run log and its `anvil-step-N` artifact"
+  (`bin/integrate.mjs:486`), even when no artifact exists.
+- A runner shutdown leaves the worker job concluded `failure`, no `anvil-step-<N>` artifact, a job annotation that
+  says only "The operation was canceled.", and a job log ending with:
+  `##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.`
+  then `##[error]The operation was canceled.` (Mirava jobs 144962565100 and 143889867916). The integrate job has
+  `actions: read` (`ci/anvil-graph.yml:296-298`) and reads only each job's name and conclusion today.
+- The graph's gates: the grade job runs when integrate succeeded (`:424`); publish runs when integrate succeeded
+  (`:499`); one publish step escalates what the grade found and holds the only push of the integration branch
+  (`:552-586`, push at `:585`, `graded` at `:586`); then the grade dispatch (`:589`), the next-wave dispatch (`:603`)
+  and "Stop on an escalation" (`:618`); design capture (`:628`); the report job (`:714`), which turns a failed publish
+  with no open escalation into a Step 0 "the graph stopped" entry (`:913-916`); and the last-wave grade (`:1029`).
+  publish has no job-level outputs. `integrate.mjs escalate` returns only INTEGRATED or ESCALATED, and turns a missing
+  grade into a "did not finish" escalation (`bin/integrate.mjs:617-637`).
+- integrate already union-merges conflicts in memory paths with `git merge-file --union` (`unionResolve`,
+  `bin/integrate.mjs:156-190`). `mergeStep` (`:208-221`) serves both worker merges (`:525-533`) and the base merge
+  (`:383`). A conflict outside memory paths aborts and escalates.
+- `escalationEntry` (`bin/integrate.mjs:223-225`) has 14 call sites: 12 integrate-authored (407, 412, 459, 485, 494,
+  503, 520, 529, 539, 553, 576, 627) and two that rebuild a worker's question (290 `checkedEscalations`, 304
+  `workerEscalations`). The parser peels `["status", "see", "consequence", "default", "options"]` from the end of the
+  line (`bin/decide.mjs:34`); a ` · kind: x` field today lands inside `consequence`.
+- `sync-jig` renders every `ci/*.yml` (`bin/sync-jig.mjs:306-313`) and removes a rendered file whose template no
+  longer renders, through its manifest. Its `{{#if}}` keeps a block whose value is `false` (`:123-128`). config-check
+  has no boolean type; `ci.awsEnvironment` is the optional, nullable precedent with a `DEFAULTS` null
+  (`bin/config-check.mjs:67`).
+- `ci/dod-checks.yml:211-241` already pins `jig.config.json` and `jig/bin` from the pull request's pre-merge base with
+  `git show` and `git archive`, so a pull request cannot change the code that judges it.
+- In this repository the workflows render from the pinned `jig/ci`, not from `ci/`. A step may edit `ci/*.yml`; the
+  guardrail protects `.github/workflows/**` (`bin/guardrail.mjs:716`) and `jig/**`.
+- Each new bin must satisfy `__tests__/entrypoints.test.ts`: listed exactly in `package.json` `bin`, the
+  `invokedPath` main guard, and a non-zero exit with stderr starting `<name>: ` on an unknown flag.
+
+## Approach & key decisions
+1. **Limits: wait if it fits, else stop.** The driver reads `api_error`. On `usage_limit_reached` a pure bin parses
+   `resets <h>[:<mm>]<am|pm> (<TZ>)` exactly; a message with a date, a weekday or another shape gives no reset. The
+   driver waits when the reset plus a 30-minute margin falls inside the job's deadline and the wait is at most three
+   hours, at most twice per step, with an interruptible sleep. It then resumes the same session, or re-runs the
+   initial prompt when the limited session never got a turn. Otherwise the step ends `limited` with a record. Waited
+   time is recorded and kept out of the plumbing share. (Decided by Marijn, 2026-12-18.)
+2. **A retry is only for a runner death, alone.** `infra` needs every sign: the worker job concluded `failure`, no
+   record, no worker fragment, and the runner's shutdown line in the last 40 lines of the job log. The programme
+   named the job's annotations; they carry only "The operation was canceled.", so the log is read instead, and a log
+   that cannot be read classes `unknown`. A wave returns `RETRY` only when every unfinished step is `infra` and the run
+   raised no other escalation or question. A `limited` step is never retried: an immediate retry meets the same limit.
+3. **Retry is opt-in from the template.** integrate returns `RETRY` only with `--retry`. A run resumed through the
+   decision relay uses `main`'s template and the base's bins, so without the flag a bin behaves as today. The retry
+   budget is per dispatch chain: a person's re-dispatch starts at attempt 0.
+4. **Conflicts: deterministic union, additions only.** A conflicted file qualifies when its base blob exists (not
+   add/add), it is a regular text file (not binary, not a symlink, no mode change), it is not protected by the
+   guardrail's `protectedRule`, not under a directory memory union refuses, not generated, not the plan, not JSON and
+   not a lockfile, and every conflict block in `git merge-file --diff3` output has an empty base section and no line
+   with a letter or digit common to both sides. Only worker merges use it, never the base merge. (Decided by Marijn,
+   2026-12-18, instead of a model-session resolver.)
+5. **`kind` is optional on the line and decided by integrate.** integrate sets it on its own escalations; a worker's
+   question is always `question`, whatever the worker wrote. The parser accepts only the four values.
+6. **Optional templates by marker, not `{{#if}}`.** `{{#if}}` keeps `false`; the marker skips undefined, null and
+   `false`, and config-check requires the marker's key to name an adapter.
+7. **A plan-only pull request is judged by the base's code.** The plan-merged workflow pins `jig/bin` and the config
+   from the pull request's pre-merge base, as `dod-checks` does. It does not reuse `ci.docsOnly`, which a project may
+   set wider than its plans directory.
+
+## Definition of Done
+
+> Format: `- [ ] kind: \`command\` [⇒ \`literal\` | @ \`spec path\`] — what it proves · step N`.
+
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/escalationKind.test.ts` @ `__tests__/escalationKind.test.ts` — kind is parsed, written, folded, rendered and survives decide · step 1
+- [ ] value: `node --input-type=module -e "import {parseEntryText} from './bin/decide.mjs'; console.log(parseEntryText('Q? · options: A — a; B — b · default: A · consequence: c · kind: infra · see: docs/x.md · status: open').kind)"` ⇒ `infra` — the parser peels kind between consequence and see · step 1
+- [ ] value: `node --input-type=module -e "import {parseEntryText} from './bin/decide.mjs'; const ok=parseEntryText('Q? · options: A — a · default: A · consequence: c · kind: dod-red · status: open'); const bad=parseEntryText('Q? · options: A — a · default: A · consequence: c · kind: whatever · status: open'); console.log(ok.kind + '|' + String(bad.kind) + '|' + bad.consequence)"` ⇒ `dod-red|undefined|c · kind: whatever` — a known kind is read and an unknown one stays in the consequence · step 1
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/usageLimit.test.ts` @ `__tests__/usageLimit.test.ts` — a limited session waits and resumes, or stops as limited with a record · step 2
+- [ ] value: `node bin/usage-limit.mjs --text "You've hit your weekly limit · resets 1am (UTC)" --now 2026-12-03T22:00:00Z --format=json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).wait_s))"` ⇒ `10800` — the reset time is read from the message · step 2
+- [ ] regression: `bash -n driver/anvil-orchestrate-ci.sh && bash -n driver/lib/anvilPrompts.sh` — the driver and its prompts parse · step 2
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/optionalTemplates.test.ts` @ `__tests__/optionalTemplates.test.ts` — a marked template is skipped while its key is off and config-check refuses an unknown key · step 3
+- [ ] value: `node --input-type=module -e "import {requiredKey} from './bin/sync-jig.mjs'; console.log(requiredKey('# jig:requires ci.autoDispatch\nname: x'))"` ⇒ `ci.autoDispatch` — the marker is read from a template's first line · step 3
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/failureClass.test.ts` @ `__tests__/failureClass.test.ts` — unfinished steps are classed and integrate retries only a lone runner death with --retry · step 4
+- [ ] value: `node bin/failure-class.mjs --conclusion "worker: failure" --log __tests__/fixtures/failure/runner-shutdown.log --format=verdict` ⇒ `infra` — a measured runner shutdown classes as infra · step 4
+- [ ] regression: `node --check bin/integrate.mjs` — integrate parses · step 4
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/planOnly.test.ts` @ `__tests__/planOnly.test.ts` — ci.autoDispatch is a flag and plan-from-pr names the plan of a plan-only change · step 5
+- [ ] value: `d=$(mktemp -d) && printf 'A\tdocs/plans/x.md\n' > "$d/changed.tsv" && out=$(node bin/plan-from-pr.mjs --root __tests__/host --changed-files "$d/changed.tsv" --format=path); echo "$out $?"` ⇒ `docs/plans/x.md 0` — an added plan names its plan · step 5
+- [ ] value: `node --input-type=module -e "import yaml from 'js-yaml'; import fs from 'node:fs'; console.log(Object.keys(yaml.load(fs.readFileSync('ci/anvil-graph.yml','utf8')).on.workflow_dispatch.inputs).sort().join(','))"` ⇒ `attempt,base,max_parallel,plan,prior_runs,wave,workers` — the graph takes an attempt input · step 6
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/retryWiring.test.ts` @ `__tests__/retryWiring.test.ts` — the integrate job fetches a dead worker's log and passes --retry only below attempt 2 and only to a bin that has it · step 6
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/waveRetry.test.ts` @ `__tests__/waveRetry.test.ts` — every gate that reads the verdict, graded, retry or publish's result handles a retry · step 7
+- [ ] value: `node --input-type=module -e "import yaml from 'js-yaml'; import fs from 'node:fs'; const j=yaml.load(fs.readFileSync('ci/anvil-graph.yml','utf8')).jobs.publish; console.log(Boolean(j.outputs && j.outputs.retry) + '|' + j.steps.filter(x => /^(Load|Escalate|Push)/.test(x.name || '')).length)"` ⇒ `true|3` — publish exposes retry and is split into load, escalate and push · step 7
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/conflictUnion.test.ts` @ `__tests__/conflictUnion.test.ts` — additions-only conflicts are union-merged and every other kind escalates · step 8
+- [ ] value: `node bin/conflict-class.mjs --base __tests__/fixtures/conflict/base.txt --ours __tests__/fixtures/conflict/ours.txt --theirs __tests__/fixtures/conflict/theirs.txt --format=verdict` ⇒ `ADDITIONS` — a both-sides-added hunk classes as additions · step 8
+- [ ] regression: `node --check bin/integrate.mjs && node --check bin/guardrail.mjs` — integrate and the guardrail it borrows from parse · step 8
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/planMergedWorkflow.test.ts` @ `__tests__/planMergedWorkflow.test.ts` — the plan-merged workflow's trigger, permissions, base pin, guards and dispatch are pinned · step 9
+- [ ] value: `head -1 ci/plan-merged.yml` ⇒ `# jig:requires ci.autoDispatch` — the dispatch workflow renders only when switched on · step 9
+- [ ] spec: `npx vitest run --config vitest.config.mjs __tests__/waveAttempt.test.ts` @ `__tests__/waveAttempt.test.ts` — the attempt reaches the driver, the metrics row, the metrics column and the report · step 10
+- [ ] value: `node --input-type=module -e "import yaml from 'js-yaml'; import fs from 'node:fs'; console.log(Object.keys(yaml.load(fs.readFileSync('ci/anvil-step.yml','utf8')).on.workflow_call.inputs).includes('wave_attempt'))"` ⇒ `true` — the step workflow takes the attempt · step 10
+- [ ] value: `n=0; for t in ci.autoDispatch JIG_PAUSE jig:requires usage_limit_reached RETRY 'kind: infra'; do grep -qF -- "$t" README.md && n=$((n+1)); done; echo $n` ⇒ `6` — the README documents each thing an adopter can now set or read · step 11
+- [ ] value: `u=$(awk '/^## Unreleased/{on=1;next} /^## /{on=0} on' CHANGELOG.md); n=0; for t in ci.autoDispatch usage_limit_reached RETRY jig:requires; do grep -qF -- "$t" <<<"$u" && n=$((n+1)); done; echo $n` ⇒ `4` — the changelog's Unreleased section names each change · step 11
+- [ ] regression: `npx vitest run --config vitest.config.mjs __tests__/selfContained.test.ts __tests__/entrypoints.test.ts __tests__/adoption.test.ts` — the package, its bins and an adopter's render stay sound · step 11
+- [ ] human: A1 — the run's pull request is read and merged
+- [ ] human: A2 — the release is tagged and jig runs on it
+- [ ] human: A3 — a merged plan-only pull request started its own graph run
+
+## Phased steps
+
+### Step 1 — Escalation kind, end to end
+- **Objective**: an optional `kind` field (`infra`, `conflict`, `dod-red`, `question`) between `consequence` and
+  `see`. `bin/decide.mjs`: add it to `FIELDS` between `see` and `consequence`, accept it only when the value is one of
+  the four (otherwise leave the text in `consequence` and the property absent, not null, with a free-text guard like `see`'s at `:69`, and add `kind`
+  to `see`'s own guard so `· see: x · kind: question` written in the wrong order still yields both:
+  `kind` is peeled, then `see` again), return it from
+  `parseEntryText`, and keep it when an entry is closed. `bin/integrate.mjs`: `escalationEntry` takes `kind` as a new
+  trailing parameter, so its five- and six-argument calls keep their output; `escalationFragment` carries it only when
+  present. All 14 call sites set a kind: `dod-red` for the grade's (407, 412); `conflict` for the base merge, the
+  merge conflict, the attributes refusals and the plan-chapter undo (459, 520, 529, 539, 553); `infra` for did not
+  finish, the missing branch, the cloud head mismatch, the unfoldable fragments and the ungraded wave (485, 494, 503,
+  576, 627); `question` for a worker's own questions (290, 304), whatever kind the worker wrote. `bin/report.mjs`: the
+  hand-built Step 0 entry carries `kind: infra`, and the JSON `question` object gains `kind` (never the report's
+  top-level `kind`). The line format in `commands/anvil-headless.md`, `commands/forge.md` and `commands/anvil.md` places
+  `kind:` before `see:`, and `commands/anvil.md` keeps it when an open question is updated. Update the exact-line
+  assertions that change, and write `__tests__/escalationKind.test.ts` on the model of
+  `__tests__/escalationSee.test.ts:83-163`, with an unknown value, free text containing ` · kind: `, a worker-written
+  `kind: infra` rewritten to `question`, and the fold and decide round trips.
+- **Files**: `bin/decide.mjs` (🟡), `bin/integrate.mjs` (🟡), `bin/report.mjs` (🟡), `commands/anvil-headless.md` (🟢),
+  `commands/forge.md` (🟢), `commands/anvil.md` (🟢), `__tests__/escalationKind.test.ts` (🟢), `__tests__/graph.test.ts` (🟢),
+  `__tests__/escalationSee.test.ts` (🟢), `__tests__/report.test.ts` (🟢), `__tests__/fragments.test.ts` (🟢)
+- **Depends on**: none
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/escalationKind.test.ts __tests__/escalationSee.test.ts __tests__/report.test.ts __tests__/graph.test.ts __tests__/decideNote.test.ts __tests__/fragments.test.ts`
+
+### Step 2 — Usage-limit wait and resume in the driver
+- **Objective**: a new pure bin `bin/usage-limit.mjs` (`--result <file>` or `--text <message>`, `--now <ISO time>`,
+  `--format=json`) prints `{limited, kind: session|weekly|unknown, reset_at, wait_s}`. It recognises the limit by
+  `api_error == "usage_limit_reached"` or the message, and accepts exactly `resets <h>[:<mm>]<am|pm> (<TZ>)`: the reset
+  is the next occurrence of that time in `UTC` after now, and `wait_s` is exactly reset minus now. A message with a
+  date, a weekday, another zone or another shape gives `reset_at: null`. The driver
+  (`driver/anvil-orchestrate-ci.sh`) records `api_error`, `api_error_status` and `terminal_reason` in each
+  sessions-log row. In `run_resilient`, before `is_transient`, a limited session calls the bin. When `wait_s` is known,
+  at most 10800, the step has waited fewer than two times, and now plus `wait_s` plus 120 plus 1800 is before the
+  deadline, it sleeps `wait_s` plus 120 seconds (the bin's `wait_s` stays exact) with an interruptible sleep
+  (`sleep N & wait $!`, so the signal traps still preserve the branch, and the traps kill that sleep), then resumes:
+  with `--resume "$SID"` and a prompt that says the session hit a usage limit, or with the initial prompt only when
+  the limited call was a fresh session that never got an answer (`total_cost_usd` 0 or no session id; the measured
+  first-request limit carries `num_turns` 1 and `total_cost_usd` 0). A limited `--resume X` resumes X again. A resume after a wait is session kind `limit-resume`
+  and does not use a `RETRIES` attempt. The deadline is `ANVIL_JOB_DEADLINE_EPOCH` when set, else the driver's start
+  plus 340 minutes. Otherwise the driver writes the record `$DOD_DIR/step-<N>.json` as
+  `{"termination": {"decision": "limited", "reset_at": …, "limit": "session"|"weekly"|"unknown", "at": …}}` with `jq`,
+  ends the step with metrics outcome `limited`, and preserves the branch as a hard failure does. Each metrics row
+  gains `failure_class` (`limit`, `transient`, `hard` or null), a 200-character `failure_reason`, `limit_waits` and
+  `limit_wait_s`; Step 10 makes `bin/metrics.mjs` read them. Move the stubbed `claude` and the `orchestrate` helpers out of `__tests__/anvilGate.test.ts:63-330` into
+  `__tests__/helpers/claudeStub.ts`, imported by both files, and add a mode that prints the measured limit object and
+  exits 1, built from the measured object under Current state. `__tests__/usageLimit.test.ts` covers: a reset that
+  fits (one wait, resumed with `--resume`), a reset that does not (outcome `limited` and the record), over three hours,
+  an unknown zone, a dated reset (no wait), a first-request limit (`total_cost_usd` 0, re-run of the initial prompt), a
+  limited resume (resumes the same session again), a third limit in one step (stops), a limit during the grade round, and a signal
+  during the wait (the branch is preserved). The clock and the sleep are set through environment variables so nothing
+  sleeps.
+- **Files**: `bin/usage-limit.mjs` (🟢), `driver/anvil-orchestrate-ci.sh` (🟡), `driver/lib/anvilPrompts.sh` (🟡),
+  `package.json` (🟢), `__tests__/usageLimit.test.ts` (🟢), `__tests__/helpers/claudeStub.ts` (🟢),
+  `__tests__/anvilGate.test.ts` (🟢)
+- **Depends on**: none
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/usageLimit.test.ts __tests__/anvilGate.test.ts __tests__/anvilPrompts.test.ts __tests__/entrypoints.test.ts __tests__/selfContained.test.ts`
+
+### Step 3 — Optional templates
+- **Objective**: a source template may open with `# jig:requires <key>`. `bin/sync-jig.mjs` exports
+  `requiredKey(text)` (the key, or null) and imports `configValue`. `plan()` (`:306-313`) skips such a template when the
+  key's value is undefined, null or `false`; `renderWorkflow` always renders and strips the line, so a test that renders
+  every template directly still can; and lets its manifest remove a copy it no longer
+  renders. A template without the line always renders; a test pins that the six current templates still do for the
+  test host. `bin/config-check.mjs`'s `tokenSites` records the marker as a `marker: true` site, as it does a `{{#if}}` opening
+  (`:722`), so a key that names no adapter is an error and a marked template does not count as rendering its key
+  (`usedBy`, `:820`): `ci.autoDispatch: null` with a reason stays valid. Tokens inside a marked template count as
+  guarded by the marker's key, as tokens inside an `{{#if}}` block do. The
+  cases live in `__tests__/optionalTemplates.test.ts`, which renders fixture templates without touching the shared
+  host.
+- **Files**: `bin/sync-jig.mjs` (🟡), `bin/config-check.mjs` (🟡), `__tests__/optionalTemplates.test.ts` (🟢),
+  `__tests__/syncJig.test.ts` (🟢), `__tests__/configCheck.test.ts` (🟢)
+- **Depends on**: none
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/optionalTemplates.test.ts __tests__/syncJig.test.ts __tests__/configCheck.test.ts __tests__/selfContained.test.ts`
+
+### Step 4 — Classify unfinished steps, and RETRY behind a flag
+- **Objective**: a new pure bin `bin/failure-class.mjs` (`--conclusion <text>`, `--record <file>`, `--fragment`, `--artifact`,
+  `--log <file>`, `--format=verdict|json`; an absent flag means no record, no fragment, no `anvil-step-<N>` artifact
+  or no log) classes an unfinished step. `infra` needs every sign: a conclusion of `worker: failure`, no record, no
+  fragment, no artifact, and the line
+  `##[error]The runner has received a shutdown signal.` (up to the first full stop) at the start of one of the log's
+  last 40 lines, after the timestamp prefix and ANSI escape sequences are stripped.
+  `limited` when the record's `termination.decision` is `limited`. `real` when a record says `blocked` or the worker left
+  an escalation fragment. Everything else, a timeout, a cancel and an unreadable log
+  included, is `unknown`. `bin/integrate.mjs` takes `--logs <dir>` (one `step-<N>.log` per step) and `--retry` (a flag
+  without a value, added to the branch at `:644`). With `--retry`, when every unfinished step is `infra` and the run
+  raised no other escalation and asked no question, it merges what finished, returns verdict `RETRY` with exit code 3
+  and `retry: [steps]` in its JSON, and asks nothing. Otherwise it escalates as today. A `real` step's did-not-finish
+  escalation becomes `kind: question`; `limited` puts the reset time in its question. The did-not-finish option A
+  points at the job log when no record exists, and at the artifact only when one does. The fixture
+  `__tests__/fixtures/failure/runner-shutdown.log` carries the two measured lines quoted under Current state; others
+  cover a worker that prints the phrase mid-log (not within the last 40 lines), a timeout and a cancel.
+- **Files**: `bin/failure-class.mjs` (🔴), `bin/integrate.mjs` (🔴), `package.json` (🟢), `__tests__/failureClass.test.ts` (🟢),
+  `__tests__/fixtures/failure/` (🟢)
+- **Depends on**: Step 1, Step 2
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/failureClass.test.ts __tests__/graph.test.ts __tests__/entrypoints.test.ts __tests__/selfContained.test.ts`
+
+### Step 5 — The autoDispatch flag and a plan-only check
+- **Objective**: `ci.autoDispatch` becomes a key: boolean-or-null in the closed `ci` object of `config.schema.json`,
+  outside `required`, and named in the schema's list of nullable adapters; an `ADAPTERS` entry of a new type `flag`
+  (accepts `true` or `false`), optional and nullable, with `DEFAULTS` null, as `ci.awsEnvironment` is. The pinned
+  nullable list (`__tests__/configCheck.test.ts:346`) gains it. `bin/plan-from-pr.mjs` gains `--changed-files <file>`,
+  one `<status>\t<path>` line per changed file as the pull-request files API reports it: exit 0 and the plan's path when
+  the one change is `added` (the letter `A` also accepted), every path is a `.md` directly under
+  `plan.dir` whose basename matches the file's existing `SLUG` pattern, and exactly one path is listed; exit 3
+  otherwise. It reads no plan file, so it judges an added plan the base does not have yet.
+- **Files**: `config.schema.json` (🟡), `bin/config-check.mjs` (🟡), `bin/plan-from-pr.mjs` (🟡), `__tests__/planOnly.test.ts` (🟢),
+  `__tests__/configCheck.test.ts` (🟢)
+- **Depends on**: Step 3
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/planOnly.test.ts __tests__/configCheck.test.ts __tests__/selfContained.test.ts`
+
+### Step 6 — Retry a wave: the integrate job
+- **Objective**: `ci/anvil-graph.yml` gains an `attempt` input (default `"0"`, checked against `^[0-9]+$` in the plan
+  job beside `wave` and `max_parallel`), declared like `prior_runs`. Inside "Read the step jobs' results", the integrate
+  job adds each job's `id` as the last column of its jobs read (so the existing `awk` and `jq` column positions hold),
+  writes the last 200 lines of each failed worker job's log to `logs/step-<N>.log` through the jobs API (a failed
+  read writes nothing, so the step classes `unknown`), passes `--logs`, and passes `--retry` while `attempt` is below
+  2, each only when the pinned `integrate.mjs` mentions the flag (the driver probes the pinned bins for `--since` the
+  same way). Its verdict check (`:402`) accepts `3:RETRY`, the job concludes success, and its `verdict` output says
+  `RETRY`. Nothing downstream changes in this step. The pinned input list (`__tests__/graph.test.ts:587`) changes in
+  the same commit, `runPlanJob`'s env (`:883`) gains `ATTEMPT: "0"` (the plan job runs under `set -u`), and the
+  failed-worker jobs read (`:850`, `reads: 1`) gets a stub that answers `actions/jobs/<id>/logs` apart from the jobs
+  read, so its read count holds. `__tests__/retryWiring.test.ts` runs that step's script and the integrate step's script with a
+  stubbed `gh` (as `runPlanJob` does, `__tests__/graph.test.ts:861`): a failed worker job's log lands in
+  `logs/step-<N>.log`, `--retry` is passed at attempt 0 and 1 and not at 2, and neither flag is passed when the pinned
+  `integrate.mjs` lacks it.
+- **Files**: `ci/anvil-graph.yml` (🔴), `__tests__/graph.test.ts` (🟢), `__tests__/retryWiring.test.ts` (🟢)
+- **Depends on**: Step 4
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/retryWiring.test.ts __tests__/graph.test.ts __tests__/ciWorkflows.test.ts`
+
+### Step 7 — Retry a wave: the gates and publish
+- **Objective**: the grade job (`:424`) skips when the verdict is `RETRY`. publish splits today's escalate-and-push
+  step (`:552-586`) in three: "Load the integrated head" (the bundle fetch, head check and `checkout -B` of
+  `:564-575`, run whenever integrate succeeded); "Escalate what the grade found" (skipped when the verdict is
+  `RETRY`, still the step that writes `graded`, and keeping `id: publish` so `steps.publish.outputs.graded` and the
+  test harness still find it); and "Push the integration branch" on the default `success()`
+  condition, so it runs when the escalate step succeeded or was skipped and never after a failed one. After the push,
+  on `RETRY`, publish re-dispatches the same wave with `attempt` plus one and its run id appended to `prior_runs`, and
+  writes a job output `retry=true` as its last step, after the dispatch succeeded; a publish that fails earlier
+  leaves it empty, so the report still runs and the run never ends silently. The grade dispatch (`:589`) and "Stop on
+  an escalation" (`:618`) are OR chains, so each is wrapped whole:
+  `${{ (<the existing chain>) && needs.integrate.outputs.verdict != 'RETRY' }}`; the next-wave dispatch (`:603`)
+  passes no `attempt`, so every new wave starts at 0; design capture (`:628`), the report job (`:714`) and the
+  last-wave grade (`:1029`) skip when `needs.publish.outputs.retry == 'true'`. A third death passes no flag and
+  escalates as today. `__tests__/waveRetry.test.ts` asserts every gate named here and in Current state (`:402`,
+  `:424`, `:499`, `:552-586`, `:589`, `:603`, `:618`, `:628`, `:714`, `:1029`), the three-way publish split, the
+  dispatch's inputs and the retry output's ordering, and evaluates each gate's expression with the verdict `RETRY`
+  and `graded` empty. These exact pins change: the grade job's `if:` (`__tests__/graph.test.ts:665`), the grade dispatch and "Stop on an
+  escalation" (`:676`, `:686`), the last-wave grade (`:678`), the report job (`__tests__/report.test.ts:734`) and design
+  capture and report (`__tests__/designCaptureReport.test.ts:97-98`); the publish harness (`:690-745`) runs Load, Escalate and Push in order instead
+  of the one `id: publish` script, and the `GH_TOKEN` step list (`:621-623`) gains the re-dispatch.
+- **Files**: `ci/anvil-graph.yml` (🔴), `__tests__/waveRetry.test.ts` (🟢), `__tests__/graph.test.ts` (🟢),
+  `__tests__/designCaptureReport.test.ts` (🟢), `__tests__/report.test.ts` (🟢)
+- **Depends on**: Step 6
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/waveRetry.test.ts __tests__/graph.test.ts __tests__/ciWorkflows.test.ts __tests__/designCaptureReport.test.ts __tests__/report.test.ts`
+- **Attended follow-up**: A1
+
+### Step 8 — Union-merge additions-only conflicts
+- **Objective**: a new pure bin `bin/conflict-class.mjs` (`--base`, `--ours`, `--theirs` file paths,
+  `--format=verdict`) runs `git merge-file -p --diff3` on temporary copies and prints `ADDITIONS` when there is a
+  base, every conflict block's base section is empty, and no line with a letter or digit appears in both sides of a
+  block (a blank line or a `});` that both sides end with does not count); else `OTHER`. In `bin/integrate.mjs`, only
+  on the worker merge (`:526`), never on the base merge (`:383`): when a merge conflicts and every conflicted path has
+  a stage-1 blob, is a regular non-binary file with the same mode on both sides, is not protected by `protectedRule`
+  (`bin/guardrail.mjs:714-730`), is not under a directory `MEMORY_DIR_REFUSED` names (`bin/config-check.mjs:46`), is
+  not generated (its base blob passes `isGenerated`, `bin/sync-jig.mjs:65`), is not the plan file, is not `*.json`,
+  and is not a lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`), and every path
+  classes `ADDITIONS`, it resolves each with the `git merge-file --union` path `unionResolve` already uses, commits
+  with the resolved paths named in the merge message, and records `resolved: "additions"` and the paths on the step
+  and in the run's `notes`. The grade then runs as for any merge. Any other conflict escalates as today with
+  `kind: conflict`, and its step record keeps today's fields exactly (`__tests__/graph.test.ts:191`, `:207-211`
+  compare them). Three `__tests__/memoryUnion.test.ts` cases prove memory union stays off (`:458-493`); their workers append
+  to `.claude/memory/area.md`, which would now class `ADDITIONS`, so each worker's edit changes the `- base` line
+  instead, keeping a real conflict, and a separate case shows such a file unioned with `resolved: "additions"` when
+  the edits are additions. `__tests__/conflictUnion.test.ts` covers: two steps appending to one list, two imports at
+  one spot, two blank-line-separated entries appended under one heading (each unioned); add/add, an identical line
+  added on both sides, a change against an addition, a protected file, a `.claude/commands/x.md` addition, a lockfile,
+  a binary file and a symlink (each escalates); and a resolved merge whose grade goes red (escalates as a red DoD
+  line). Fixtures live in `__tests__/fixtures/conflict/`, named `base.txt`, `ours.txt` and `theirs.txt` for the DoD
+  case.
+- **Files**: `bin/conflict-class.mjs` (🔴), `bin/integrate.mjs` (🔴), `package.json` (🟢), `__tests__/conflictUnion.test.ts` (🟢),
+  `__tests__/memoryUnion.test.ts` (🟢), `__tests__/fixtures/conflict/` (🟢)
+- **Depends on**: Step 4
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/conflictUnion.test.ts __tests__/memoryUnion.test.ts __tests__/graph.test.ts __tests__/entrypoints.test.ts __tests__/selfContained.test.ts`
+
+### Step 9 — The plan-merged workflow
+- **Objective**: a new template `ci/plan-merged.yml` whose first line is `# jig:requires ci.autoDispatch`. Trigger:
+  `pull_request` `closed` into `{{config.ci.baseBranch}}`. Job condition: the pull request merged, its head repository
+  is this repository, and `vars.JIG_PAUSE` is empty. Permissions: `contents: read`, `pull-requests: read`,
+  `actions: write`, nothing else. It checks out the pull request's pre-merge base
+  (`github.event.pull_request.base.sha`) with `persist-credentials: false`, and pins `jig.config.json` and `jig/bin`
+  from that commit with `git show` and `git archive`, as `ci/dod-checks.yml:211-241` does, so no code from the pull
+  request runs. It lists the changed files with `gh api repos/<repo>/pulls/<n>/files --paginate` as `<status>\t<path>`,
+  runs the pinned `plan-from-pr.mjs --changed-files`, then reads `repos/<repo>/git/ref/heads/anvil/<slug>` with
+  `gh api`: a 404 means not started, a hit means skip, and any other answer stops the job without dispatching. On
+  exit 0 and a 404 it dispatches `anvil-graph.yml` with `--ref` set to the base branch name and `-f plan=` and `-f base=`, every
+  value passed through `env:`. No pull-request title, body or head-ref text appears in a `run:` line, and the template installs nothing. Six of the
+  existing templates are unchanged. `__tests__/planMergedWorkflow.test.ts` renders the template with `renderWorkflow`
+  and a config that sets the flag, without touching the shared host, and pins the trigger, the job condition, the
+  permissions, the base pin, the skip, a non-404 ref read that dispatches nothing, the dispatch
+  and the absence of PR text in `run:`. The source-template list
+  (`__tests__/selfContained.test.ts:346`) gains the seventh, and an adopter without the flag still renders six
+  (`__tests__/adoption.test.ts:140`).
+- **Files**: `ci/plan-merged.yml` (🔴), `__tests__/planMergedWorkflow.test.ts` (🟢), `__tests__/selfContained.test.ts` (🟢),
+  `__tests__/adoption.test.ts` (🟢)
+- **Depends on**: Step 5
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/planMergedWorkflow.test.ts __tests__/selfContained.test.ts __tests__/adoption.test.ts __tests__/ciWorkflows.test.ts __tests__/syncJig.test.ts __tests__/configCheck.test.ts`
+- **Attended follow-up**: A1, A3
+
+### Step 10 — Carry the attempt into the step, the metrics and the report
+- **Objective**: the graph's steps job passes `attempt` to `ci/anvil-step.yml`, which gains a `wave_attempt`
+  `workflow_call` input and gives the driver `JIG_WAVE_ATTEMPT` and `ANVIL_JOB_DEADLINE_EPOCH` (the worker job's start
+  plus its 350-minute timeout, taken in the job's first step). The driver writes `wave_attempt` into each metrics row.
+  `bin/metrics.mjs` subtracts each row's `limit_wait_s` from orchestration and reports the waited minutes in their
+  own figure, counts a `limit-resume` session as feature time (it continues the initial session), adds a
+  "Retried attempts" column beside "Plumbing share", and counts the job minutes of a worker
+  that died without run logs as plumbing in that column instead of marking the run's feature minutes unknown
+  (`bin/metrics.mjs:660-665`). `bin/report.mjs`'s run-count sentence names retried runs. The pinned `workflow_call`
+  inputs (`__tests__/graph.test.ts:923`) change in the same commit. `__tests__/waveAttempt.test.ts` covers the wiring,
+  the row field, the column, the dead-worker minutes and a `limit-resume` session counted as feature time.
+- **Files**: `ci/anvil-graph.yml` (🔴), `ci/anvil-step.yml` (🟡), `driver/anvil-orchestrate-ci.sh` (🟡), `bin/metrics.mjs` (🟡),
+  `bin/report.mjs` (🟡), `__tests__/waveAttempt.test.ts` (🟢), `__tests__/graph.test.ts` (🟢), `__tests__/metrics.test.ts` (🟢),
+  `__tests__/report.test.ts` (🟢)
+- **Depends on**: Step 7
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/waveAttempt.test.ts __tests__/graph.test.ts __tests__/metrics.test.ts __tests__/report.test.ts __tests__/usageLimit.test.ts`
+
+### Step 11 — Document the release
+- **Objective**: `README.md` documents what an adopter can now set and read: `ci.autoDispatch`, the `JIG_PAUSE`
+  variable (any value pauses, `false` included), the `# jig:requires` marker, the `limited` outcome and
+  `usage_limit_reached`, the `RETRY` verdict and `attempt` input, additions-only union merges, and the escalation
+  `kind` values. Append one entry per change, with its migration, under the existing `## Unreleased` heading of
+  `CHANGELOG.md`, including that an adopter's `sync-jig` renders nothing new until it sets the flag.
+- **Files**: `README.md` (🟢), `CHANGELOG.md` (🟢)
+- **Depends on**: Step 8, Step 9, Step 10
+- **Verification**: `npx vitest run --config vitest.config.mjs __tests__/selfContained.test.ts __tests__/entrypoints.test.ts __tests__/adoption.test.ts`
+
+## Attended follow-up (human)
+
+### A1 — Read and merge the run's pull request
+- **What**: read the run's pull request, in particular `ci/anvil-graph.yml` and `ci/plan-merged.yml`, and merge it
+  into `main` once its checks are green.
+- **Verifies**: Step 7, Step 9
+- **Done when**: the pull request is merged.
+
+### A2 — Release, and run jig on it
+- **What**: tag the release and run `npm run jig:update -- <tag>` here, which uses the root `bin/vendor.mjs`, so jig's
+  own graph and checks run on it. Mirava pulls the release with its own first update past 0.2.0 (its plan's A6).
+- **Verifies**: no step
+- **Done when**: `npm run sync:jig:check` ends `VENDOR_OK` at the new tag.
+
+### A3 — Prove the plan-merged dispatch, live
+- **What**: after A2 (jig's own workflows render from its vendored copy, which has `plan-merged.yml` only after the
+  update), set `ci.autoDispatch: true` in jig's `jig.config.json`, render, and merge a throwaway pull request that adds
+  one plan. Its graph run is real: cancel it once it has started. Confirm the workflow dispatched `anvil-graph.yml` with the workflow token, and that a pull request touching
+  any other file did not. Unset the flag again if the dispatch misbehaves.
+- **Verifies**: Step 9
+- **Done when**: a merged plan pull request started its own graph run, with its run id recorded on #7.
+
+## Open risks / assumptions
+- The runner-shutdown line is taken from two measured runs; a lost-communication death was not observed. A death
+  that logs no shutdown line classes `unknown` and escalates as today.
+- Reading a failed job's log from inside the still-running workflow run is unproven until the first runner death
+  after release. A failed read writes no log, which classes `unknown`, so a missing log never causes a retry.
+- The reset format was measured only in `(UTC)`. Another zone or shape gives `reset_at: null`, and the step stops
+  `limited`.
+- A union of two additions can still be wrong code (an ordering-sensitive list). The grade on the merged tree is the
+  guard; a red line escalates.
+- `GITHUB_TOKEN` may dispatch `workflow_dispatch`; whether it does so from a `pull_request` `closed` run is proven
+  only by A3.
+- The plan-merged workflow pins `jig/bin` from the pull request's pre-merge base. A base older than this release has
+  no `--changed-files`, so `plan-from-pr` exits 2 and nothing is dispatched: it fails closed.
+
+## Escalations
+- none
+
+## Residuals
+_No residuals at authoring._
+
+## Autonomous Decisions (taken during unattended implementation)
