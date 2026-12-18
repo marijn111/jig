@@ -267,7 +267,7 @@ describe("integrate.mjs", () => {
     write(records, { "anvil-step-2/fix/dod/step-2.json": JSON.stringify({ termination: { decision: "blocked", problems: ["the session ended on a BLOCKED sentinel"] } }) });
     const first = await run({ root: work, plan: PLAN_REL, steps: [2, 3], results: { 2: "success", 3: "failure" }, records, wave: 2, date: "2026-10-12" });
     expect(first.escalations).toHaveLength(2);
-    expect(first.escalations[0]).toBe("- **(Step 2)** Which 'cache' should Step 2 read? (The worker stopped: its record's termination decision is 'blocked': the session ended on a BLOCKED sentinel.) · options: A — the old one; B — the new one · default: B · consequence: Step 2 stays undone · status: open");
+    expect(first.escalations[0]).toBe("- **(Step 2)** Which 'cache' should Step 2 read? (The worker stopped: its record's termination decision is 'blocked': the session ended on a BLOCKED sentinel.) · options: A — the old one; B — the new one · default: B · consequence: Step 2 stays undone · kind: question · status: open");
     expect(first.escalations[1]).toContain("- **(Step 3)** Step 3 did not finish in wave 2: its jobs concluded `failure`; the question its worker left could not be asked: the entry on escalations.md line 2 is not an open Step 3 question");
     expect(readFileSync(join(work, PLAN_REL), "utf8")).toContain(first.escalations[0]);
 
@@ -289,7 +289,7 @@ describe("integrate.mjs", () => {
     expect(report.steps).toEqual([{ step: 2, status: "merged" }]);
     const plan = readFileSync(join(work, PLAN_REL), "utf8");
     const escalations = plan.slice(plan.indexOf("## Escalations"), plan.indexOf("## Residuals"));
-    const fresh = "- **(Step 2)** A new one? · options: A — yes · default: A · consequence: c · status: open";
+    const fresh = "- **(Step 2)** A new one? · options: A — yes · default: A · consequence: c · kind: question · status: open";
     expect(escalations).toBe(`## Escalations\n\n${answered}\n\n${fresh}\n\n`);
     expect(report.stamped).toEqual([2]);
     expect((report as Report & { asked: string[] }).asked).toEqual([fresh]);
@@ -307,7 +307,7 @@ describe("integrate.mjs", () => {
     const code = await integrateMain(["--plan", PLAN_REL, "--steps", "2", "--wave", "2", "--results", join(work, "..", "results.json"), "--records", records, "--root", work, "--no-grade", "--format=verdict"], { out: (s: string) => out.push(s), err: (s: string) => err.push(s), today: () => "2026-10-12" });
     expect(code).toBe(1);
     expect(out).toEqual(["ESCALATED"]);
-    expect(err).toContain(`asked: ${question}`);
+    expect(err).toContain(`asked: ${question.replace(" · status: ", " · kind: question · status: ")}`);
   });
 
   it("leaves a merged step unstamped, and escalates, when its escalations fragment holds a question it could not ask", async () => {
@@ -445,7 +445,7 @@ describe("integrate.mjs", () => {
     expect(over).toHaveLength(MAX_GRADE_ESCALATIONS + 1);
     expect(over[MAX_GRADE_ESCALATIONS - 1]).toContain(`DoD line ${MAX_GRADE_ESCALATIONS} is RED`);
     expect(over.join("\n")).not.toContain(`DoD line ${MAX_GRADE_ESCALATIONS + 1} is RED`);
-    expect(over[MAX_GRADE_ESCALATIONS]).toBe(escalationEntry(2, "3 more DoD lines are red after wave 2.", ["A — grade anvil/fix with dod-run and fix them"], "A", "the run stops until they are green"));
+    expect(over[MAX_GRADE_ESCALATIONS]).toBe(escalationEntry(2, "3 more DoD lines are red after wave 2.", ["A — grade anvil/fix with dod-run and fix them"], "A", "the run stops until they are green", null, "dod-red"));
   });
 
   it("commits only the text it computed, whatever a DoD command staged", async () => {
