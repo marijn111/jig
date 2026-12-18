@@ -50,6 +50,7 @@
     "jig-survey-check": "bin/survey-check.mjs",
     "jig-sync": "bin/sync-jig.mjs",
     "jig-tsc-diff": "bin/tsc-diff.mjs",
+    "jig-usage-limit": "bin/usage-limit.mjs",
     "jig-validate-shim": "bin/validate-shim.mjs",
     "jig-vendor": "bin/vendor.mjs"
   },
