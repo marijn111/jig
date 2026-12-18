@@ -10,7 +10,8 @@
  * resolves to a single-line scalar. A command adapter must name something that exists: `bash|sh|node <file>` a
  * file, `npm run <script>` a package.json script, `npx <bin>` a bin package-lock.json or node_modules provides, a
  * path a file, anything else an executable on PATH; only the first simple command of a compound line is read.
- * An adapter marked nullable may be `null` when `reasons.<key>` says why, unless a template renders it.
+ * An adapter marked nullable may be `null` when `reasons.<key>` says why, unless a template renders it. A template's
+ * `# jig:requires <key>` first line must name an adapter, and the template's own tokens of that key do not render it.
  * Unknown keys are warnings.
  *
  * The module is also the one reader the other bins share: `readConfigFile`, `loadConfig` and `configValue`, which
@@ -693,6 +694,8 @@ const TOKEN = /\$\{\{[\s\S]*?\}\}|\{\{\s*config\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_
 const FRONTMATTER = /^---\r?\n([\s\S]*?\r?\n)?---(?:\r?\n|$)/;
 export const BLOCK_OPEN = /^[ \t]*# \{\{#if config\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\}\}[ \t]*\r?$/;
 export const BLOCK_CLOSE = /^[ \t]*# \{\{\/if\}\}[ \t]*\r?$/;
+/** A CI template's first line that keeps sync-jig from rendering it while the key is absent, null or `false`. */
+export const REQUIRES_LINE = /^# jig:requires ([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)[ \t]*\r?$/;
 /** A whole line that sync-jig expands into one `NAME: ${{ secrets.NAME }}` env entry per name the key lists. */
 export const SECRETS_LINE = /^([ \t]*)# \{\{#secrets config\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\}\}[ \t]*\r?$/;
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,99}$/;
@@ -705,15 +708,23 @@ export const RESERVED_SECRET = /^(?:GITHUB_|ACTIONS_|RUNNER_|JIG_|CLAUDE_|ANTHRO
 /**
  * Every `{{config.<key>}}` token jig/ci templates and markdown (frontmatter and body) render:
  * `{ key, file, line, before, after }`, with the text of its line before and after it; a markdown body's sites are
- * `prose`, which no YAML quoting rule applies to.
+ * `prose`, which no YAML quoting rule applies to. A template's `# jig:requires <key>` is a `marker` site, and every
+ * token after it carries that key as `requires`.
  */
 export function tokenSites(root) {
   const sites = [];
-  const note = (text, rel, offset = 0, prose = false) => {
+  const note = (text, rel, offset = 0, prose = false, template = false) => {
     let guard = null;
+    let requires = null;
     text.split("\n").forEach((lineText, i) => {
       if (prose) {
         for (const m of lineText.matchAll(TOKEN)) if (m[1]) sites.push({ key: m[1], file: rel, line: i + 1 + offset, before: "", after: "", prose: true });
+        return;
+      }
+      const required = template && i === 0 ? REQUIRES_LINE.exec(lineText) : null;
+      if (required) {
+        requires = required[1];
+        sites.push({ key: requires, file: rel, line: 1, before: "", after: "", marker: true, requires });
         return;
       }
       const opening = BLOCK_OPEN.exec(lineText);
@@ -730,7 +741,7 @@ export function tokenSites(root) {
       if (BLOCK_CLOSE.test(lineText)) guard = null;
       for (const m of lineText.matchAll(TOKEN)) {
         if (!m[1]) continue;
-        sites.push({ key: m[1], file: rel, line: i + 1 + offset, before: lineText.slice(0, m.index), after: lineText.slice(m.index + m[0].length), guard });
+        sites.push({ key: m[1], file: rel, line: i + 1 + offset, before: lineText.slice(0, m.index), after: lineText.slice(m.index + m[0].length), guard, requires });
       }
     });
   };
@@ -739,7 +750,7 @@ export function tokenSites(root) {
     if (!fs.existsSync(abs)) return [];
     return fs.readdirSync(abs, { withFileTypes: true }).filter(e => e.isFile() && test(e.name)).map(e => `${dir}/${e.name}`).sort();
   };
-  for (const rel of list("jig/ci", n => /\.ya?ml$/.test(n))) note(fs.readFileSync(path.join(root, rel), "utf8"), rel);
+  for (const rel of list("jig/ci", n => /\.ya?ml$/.test(n))) note(fs.readFileSync(path.join(root, rel), "utf8"), rel, 0, false, true);
   const markdown = [...list("jig/commands", n => n.endsWith(".md")), ...list("jig/agents", n => n.endsWith(".md"))];
   const skills = path.join(root, "jig/skills");
   if (fs.existsSync(skills)) {
@@ -817,7 +828,7 @@ export function checkConfig(config, { root, env = process.env }) {
   const reasons = config.reasons === undefined ? {} : config.reasons;
   if (!isObject(reasons)) err("reasons", "shape", "must map adapter keys to the reason each is null");
   const reasonOf = key => (isObject(reasons) && singleLine(reasons[key]) ? reasons[key] : null);
-  const usedBy = key => [...new Set(sites.filter(s => s.key === key && !s.marker && s.guard !== key).map(s => s.file))].sort();
+  const usedBy = key => [...new Set(sites.filter(s => s.key === key && !s.marker && s.guard !== key && s.requires !== key).map(s => s.file))].sort();
 
   for (const a of ADAPTERS) {
     const value = lookup(config, a.key);
@@ -843,7 +854,8 @@ export function checkConfig(config, { root, env = process.env }) {
 
   const adapters = new Map(ADAPTERS.map(a => [a.key, a]));
   for (const [key, files] of uses) {
-    if (!adapters.has(key)) err(key, "token", `${files.join(", ")} render(s) {{config.${key}}}, which is not an adapter config-check knows`);
+    if (!adapters.has(key) && sites.some(s => s.key === key && s.marker && s.requires === key)) err(key, "token", `${files.join(", ")} open(s) with \`# jig:requires ${key}\`, which is not an adapter config-check knows`);
+    else if (!adapters.has(key)) err(key, "token", `${files.join(", ")} render(s) {{config.${key}}}, which is not an adapter config-check knows`);
     else if (sites.some(s => s.key === key && s.secrets) && adapters.get(key).type !== "secretNames") err(key, "token", `${files.join(", ")} expand(s) {{#secrets config.${key}}}, which is not a list of secret names`);
     else {
       const value = lookup(config, key);
