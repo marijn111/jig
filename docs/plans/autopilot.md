@@ -151,7 +151,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 
 ## Phased steps
 
-### Step 1 — Escalation kind, end to end
+### Step 1 — Escalation kind, end to end ✅ DONE (2026-12-18)
 - **Objective**: an optional `kind` field (`infra`, `conflict`, `dod-red`, `question`) between `consequence` and
   `see`. `bin/decide.mjs`: add it to `FIELDS` between `see` and `consequence`, accept it only when the value is one of
   the four (otherwise leave the text in `consequence` and the property absent, not null, with a free-text guard like `see`'s at `:69`, and add `kind`
@@ -175,7 +175,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 - **Depends on**: none
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/escalationKind.test.ts __tests__/escalationSee.test.ts __tests__/report.test.ts __tests__/graph.test.ts __tests__/decideNote.test.ts __tests__/fragments.test.ts`
 
-### Step 2 — Usage-limit wait and resume in the driver
+### Step 2 — Usage-limit wait and resume in the driver ✅ DONE (2026-12-18)
 - **Objective**: a new pure bin `bin/usage-limit.mjs` (`--result <file>` or `--text <message>`, `--now <ISO time>`,
   `--format=json`) prints `{limited, kind: session|weekly|unknown, reset_at, wait_s}`. It recognises the limit by
   `api_error == "usage_limit_reached"` or the message, and accepts exactly `resets <h>[:<mm>]<am|pm> (<TZ>)`: the reset
@@ -208,7 +208,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 - **Depends on**: none
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/usageLimit.test.ts __tests__/anvilGate.test.ts __tests__/anvilPrompts.test.ts __tests__/entrypoints.test.ts __tests__/selfContained.test.ts`
 
-### Step 3 — Optional templates
+### Step 3 — Optional templates ✅ DONE (2026-12-18)
 - **Objective**: a source template may open with `# jig:requires <key>`. `bin/sync-jig.mjs` exports
   `requiredKey(text)` (the key, or null) and imports `configValue`. `plan()` (`:306-313`) skips such a template when the
   key's value is undefined, null or `false`; `renderWorkflow` always renders and strips the line, so a test that renders
@@ -428,4 +428,90 @@ becomes either automatic or a precisely classified escalation. This is release 1
 ## Residuals
 _No residuals at authoring._
 
+- **(→ Step 8)** Step 1 set `kind: conflict` on integrate's merge-conflict, attributes-refusal and plan-chapter-undo escalations, but only the merge conflict has a test asserting it (`__tests__/escalationKind.test.ts`). When Step 8 touches those escalations, assert their `kind:` in `__tests__/conflictUnion.test.ts`; also add `kind?` and `see?` to `escalationFragment`'s doc comment (`bin/integrate.mjs`) if that function is edited.
+
+- **(→ Step 10)** `bin/metrics.mjs`'s `DIGEST_FILE` (`/^step-(\d+)(\.grade)?(?:\.r(\d+))?\.digest\.json$/`) does not match the digest of a session resumed after a usage limit: the driver logs those as `step-<N>.l<k>` and `step-<N>.grade.l<k>` (k is the step's wait count, 1 or 2), so their digests are skipped today. Accept `.l<k>` there when `limit-resume` sessions are counted as feature time.
+- **(→ Step 10)** The driver's limit deadline is `ANVIL_JOB_DEADLINE_EPOCH` when set and otherwise the driver's own start plus 340 minutes. `limit_wait_s` is the planned sleep (`wait_s` + 120 per wait), not a measured one, so subtract it as is.
+- **(→ Step 4)** A limited step's record is `.anvil-runs/<slug>/dod/step-<N>.json` = `{"termination":{"decision":"limited","reset_at":<ISO or null>,"limit":"session"|"weekly"|"unknown","at":<ISO>}}` and nothing else. The driver exits 1 with no sentinel, so the worker job concludes `failure` but leaves this record in its `anvil-step-<N>` artifact. `failure-class.mjs` must check for `limited` before it checks for the runner-death signs.
+- **(→ Step 10)** The pinned claude reports a `--resume` call's `total_cost_usd` (and likely its duration) with the session's earlier spend included. The driver's `flush_metrics` sums `total_cost_usd` across a row's sessions, so every resumed session (`retry`, `grade`, `limit-resume`) counts the earlier spend again. This predates Step 2. When `bin/metrics.mjs` starts counting `limit-resume` sessions, take each resumed session's increase over the previous row of the same `session_id` rather than its raw total, or note the over-count.
+
+- **(→ Step 5)** `# jig:requires <key>` (Step 3) switches a template off only for absent, `null` or `false`. A `ci.autoDispatch` that reaches the config as any other value, the string `"false"` included, renders the template. The `flag` adapter type must therefore refuse every value but `true`, `false` and (nullable) `null`. config-check already refuses a marker whose key is not an adapter, so `ci.autoDispatch` has to be in `ADAPTERS` before Step 9's template lands, or `config-check` turns red on it.
+- **(→ follow-up, no step)** Harden the requires marker against near misses, which review round 1 of Step 3 logged as nits: make `sync-jig` refuse a byte-order mark before `# jig:requires` and near-miss spellings (`# jig:require`, `# JIG:requires`, `# jig: requires`), which today render the template always; read the template for the marker inside `add`'s error collection; and make config-check's unknown-key message name only the files whose marker names the key.
+
 ## Autonomous Decisions (taken during unattended implementation)
+
+### Decision (Step 1) — The report's JSON question carries `kind: null` when the entry has none
+- **Encountered**: the plan says the JSON `question` object "gains `kind`" but not what it holds for an entry written without one (every entry folded before this release).
+- **Options**: A — `kind: null`, so the object always has the same keys; B — leave the key out, as `parseEntryText` does.
+- **Chosen**: A — the report's JSON is read by workflow steps, and a fixed shape is what its other fields already give (`default` and `consequence` are always present). `parseEntryText` keeps the key absent, as the plan and its DoD value line require.
+- **Effect on plan**: none — contained within Step 1.
+- **Plan impact**: none
+- **Revisit if**: a consumer needs to tell "no kind" from "kind unknown".
+
+### Decision (Step 1) — A `see:` followed by an unknown `kind:` is not read as `see:`
+- **Encountered**: the plan adds `kind` to `see`'s free-text guard so `· see: x · kind: question` still yields both. For `· see: x · kind: bogus` the kind is refused, so the guard also refuses `see`, and the whole tail stays in `consequence`.
+- **Options**: A — keep the plain guard (any ` · kind: ` after `see:` refuses it); B — refuse `see` only when the `kind:` after it holds a known value.
+- **Chosen**: A — it is the plan's wording, and the line it changes was malformed before too (`see` read as `x · kind: bogus`, which `seePathProblem` already refused at the fold).
+- **Effect on plan**: none — contained within Step 1.
+- **Plan impact**: none
+- **Revisit if**: a worker's malformed `see:` should be reported as a path problem rather than kept in the consequence.
+
+### Decision (Step 1) — Adversarial review: one quiet clean round
+- **Encountered**: the review rounds for Step 1 (Medium, no 🔴 file).
+- **Options**: A — end on the first quiet clean round and log its minor points; B — fix the minor points and run another round.
+- **Chosen**: A — round 1 (tree e39f01ab, `code-review` at its default model) returned PASS with 0 blockers and 0 should-fix. Its two prose notes are logged here: "Seven call sites have no test of their kind … Sites 459, 494, 503, 520, 539, 553 and 576" (the reviewer checked them by reading the code; carried to Step 8 as a residual for the conflict ones), and "`escalationFragment`'s comment still lists `{ question, options, fallback, consequence }`, without `kind?` (and `see?`, which was already missing)" (bin/integrate.mjs:252, a doc nit).
+- **Effect on plan**: none — contained within Step 1.
+- **Plan impact**: minor
+- **Revisit if**: a later step relies on the kind of one of those untested call sites.
+
+### Decision (Step 2) — What a resume after a limit sends
+- **Encountered**: the plan says a limited `--resume X` "resumes X again" but does not say which prompt. The pinned claude (2.1.293) reports a resumed call's `total_cost_usd` with the session's earlier spend included, so cost cannot tell whether a resumed call was answered. A grade round whose first request hit the limit would lose its findings if the call were resumed with a generic prompt.
+- **Options**: A — a limited resumed call sends its own prompt again to the same session, after a one-line limit note (`limit_again_prompt`, added once). A limited fresh call that got an answer (cost above 0 and a session id) resumes that session with `limit_resume_prompt`. A fresh call that got no answer reruns its initial prompt. B — always resume with `limit_resume_prompt`. C — judge "answered" from cost for every call.
+- **Chosen**: A. It keeps the grade round's findings and follows the plan's rule for a fresh session. B and C drop the findings when the pinned CLI reports cumulative cost. This was raised by code-review round 1 as a should-fix and fixed.
+- **Effect on plan**: none — contained within Step 2.
+- **Plan impact**: minor
+- **Revisit if**: the CLI gains a per-call field that says whether a resumed call was answered.
+
+### Decision (Step 2) — A pin without usage-limit.mjs, and the test knobs
+- **Encountered**: the driver runs the bin from the pinned `jig/bin`, which an older base may not have. The plan also says the clock and sleep come from environment variables but does not name them.
+- **Options**: A — when the pin lacks the bin (or it fails), still recognise the limit by `api_error == "usage_limit_reached"`, with the reset unknown, so the step stops `limited`; B — treat it as today's hard failure.
+- **Chosen**: A. A limited stop with a record is strictly more informative, and it never waits on a guess. The knobs are `ANVIL_LIMIT_NOW_EPOCH` and `ANVIL_LIMIT_SLEEP_S`, beside the existing `ANVIL_RETRY_DELAY_S`. Both are validated as integers and documented in the driver's ENV block. `limit_wait_s` records the planned sleep (`wait_s` + 120).
+- **Effect on plan**: none — contained within Step 2.
+- **Plan impact**: minor
+- **Revisit if**: n/a
+
+### Decision (Step 2) — Adversarial review rounds
+- **Encountered**: the headless protocol's review of a Medium step with no 🔴 file and no user-facing surface, so one `code-review` reviewer and no `design-review`.
+- **Options**: A — work each finding round by round until a clean round; B — log should-fix items instead of fixing them.
+- **Chosen**: A. Round 1 (tree eca57a0, code-review at its default model): 0 blockers, 1 should-fix. A resumed call's `total_cost_usd` includes earlier spend, so the grade round's findings could be lost after a limit. This was a correctness risk, so it was fixed (see "What a resume after a limit sends"). Round 2 (tree 868c606, code-review at its default model, as a returning reviewer): the should-fix was resolved, 0 blockers, 0 should-fix, PASS. One 🟢 note was left unfixed: a grade round that runs as a fresh call (only when the DONE session reported no `session_id`, which the pinned CLI does not do), gets an answer and then hits a limit is resumed with `limit_resume_prompt` rather than its own prompt. The round-1 code behaved the same.
+- **Effect on plan**: none — contained within Step 2.
+- **Plan impact**: none
+- **Revisit if**: a DONE result without a `session_id` is ever observed.
+
+### Decision (Step 3) — A misplaced or malformed requires marker is a render error
+- **Encountered**: the plan says what a well-formed `# jig:requires <key>` first line does, but not what happens to a `# jig:requires` line anywhere else in a template, or to a first line that starts that way but is malformed (`# jig:requires ci.a extra`).
+- **Options**: A — `renderWorkflow` refuses any line that starts `# jig:requires` unless it is a well-formed first line, naming the file and line; B — treat such a line as an ordinary YAML comment and always render the template.
+- **Chosen**: A — B would silently install a workflow that its author meant to gate. A follows the existing `renderBlocks` rule that a block marker which is not a whole line is a render error. config-check reads the marker only from line 1 of a `jig/ci` template, using the same exported `REQUIRES_LINE`, so the two bins agree on what counts as a marker.
+- **Effect on plan**: none — contained within Step 3. Step 9's template opens with the well-formed line its DoD pins.
+- **Plan impact**: minor
+- **Revisit if**: a template ever needs the literal text `# jig:requires` on a later line.
+
+### Decision (Step 3) — The marker's key is a separate `requires` field on a token site, not `guard`
+- **Encountered**: "tokens inside a marked template count as guarded by the marker's key, as tokens inside an `{{#if}}` block do". A token can sit inside an `{{#if}}` block in a marked template, and a site has only one `guard`.
+- **Options**: A — add a `requires` field to every token site after the marker, and have `usedBy` skip a site whose `guard` or `requires` is the key; B — overload `guard` with a list.
+- **Chosen**: A — `.guard` has a single reader (`usedBy`), so a new field keeps the existing shape and makes both guards hold at once. The marker site itself is `marker: true` with `requires`, and an unknown key gets its own message, "… open(s) with `# jig:requires <key>`, which is not an adapter config-check knows", under the existing `token` rule. The message avoids the word "require(" because `__tests__/selfContained.test.ts` treats `require(` as a computed load.
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 3) — Review rounds
+- **Encountered**: the adversarial review this step requires. The step is Medium, and all its files are 🟡/🟢.
+- **Options**: A — end on the first quiet clean round; B — run another round for the nits.
+- **Chosen**: A — Round 1, tree 975338b32ff14a451643b9784c18f78b463db86f, one `code-review` at its default model: verdict PASS, 0 blockers, 0 should-fix. A nit never starts a round. The four nits are logged here unchanged:
+  - "a byte-order mark before the marker, or a near-miss spelling (`# jig:require …`, `# JIG:requires …`, `# jig: requires …`), is not recognised and is not refused either", so the template always renders. Mitigations: the existing YAML parse of every rendered template catches the byte-order-mark case, and Step 9's DoD pins the exact first line.
+  - "the file read for `switchedOff` happens outside `add`'s try/catch", so an unreadable template throws a raw `EACCES` that drops the errors gathered so far. The command still exits 2 with the error.
+  - "the unknown-key message lists every file that uses the key", including one that only renders `{{config.<key>}}`.
+  - "config-check says nothing about a misplaced or malformed marker", while sync-jig refuses it.
+- **Effect on plan**: none
+- **Plan impact**: minor
+- **Revisit if**: a near-miss marker spelling ever reaches a shipped template.
