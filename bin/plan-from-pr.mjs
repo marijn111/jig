@@ -4,6 +4,7 @@
  *
  *   node jig/bin/plan-from-pr.mjs [--root <dir>] [--config <file>] [--body-env <VAR> | --body-file <file>]
  *     [--branch <name>] [--format=path|json]
+ *   node jig/bin/plan-from-pr.mjs [--root <dir>] [--config <file>] --changed-files <file> [--format=path|json]
  *   node jig/bin/plan-from-pr.mjs [--root <dir>] [--config <file>] --print-dir
  *
  * Read in order, first hit wins:
@@ -13,13 +14,17 @@
  *      → `<plans dir>/<slug>.md`, when that file exists.
  * A `Plan for #N` that resolves to no plan, or to several, is an error when nothing else names one: the
  * author asked for a grade, so a silent skip would read as a pass.
+ * `--changed-files` judges a plan-only change instead: one `<status>\t<path>` line per changed file, as the
+ * pull-request files API reports it. It names the plan when exactly one path is listed, its status is `added`
+ * (or `A`), and it is a `.md` directly under the plans directory whose name is a slug. It reads no plan file, so
+ * it judges a plan the checkout does not have yet.
  * The plans directory is jig.config.json `plan.dir` (`--config` reads another copy, such as the base
  * branch's), else config-check's default. The body is read from an
  * environment variable or a file, never from an argument, so CI never interpolates it into a shell line.
  *
  * Output: the plan path (root-relative), or nothing when the PR names no plan. `--format=json` prints
  * `{ plan, source, notes, error }`. Exit codes: 0 resolved, 3 no plan named, 2 an unresolvable `Plan for`,
- * usage or config error.
+ * an unreadable or malformed changed-files list, usage or config error.
  */
 
 import fs from "node:fs";
@@ -33,6 +38,7 @@ const ISSUE_REF = /\b(plan\s+for|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#
 const ISSUE_FIELD = /\*\*Issue\*\*\s*:\s*([^|\n]*)/;
 const SLUG = /^[a-z0-9][a-z0-9._-]*$/i;
 const HEADER_LINES = 20;
+const ADDED = new Set(["added", "A"]);
 
 export function planDir(root, configFile = path.join(root, CONFIG_PATH)) {
   const dir = configValue(readConfigFile(configFile), "plan.dir");
@@ -98,8 +104,36 @@ export function resolvePlan({ root, body = "", branch = "", config = undefined }
   return { plan: null, source: null, notes, error: unresolved.length ? unresolved.join("; ") : null };
 }
 
+/** `{ status, path }` per line of a `<status>\t<path>` list; throws on a line that is not one. */
+export function parseChangedFiles(text) {
+  const changes = [];
+  text.split("\n").forEach((raw, k) => {
+    const line = raw.replace(/\r$/, "");
+    if (line === "") return;
+    const tab = line.indexOf("\t");
+    if (tab <= 0 || tab === line.length - 1) throw new Error(`changed files line ${k + 1} is not <status>\\t<path>`);
+    changes.push({ status: line.slice(0, tab), path: line.slice(tab + 1) });
+  });
+  return changes;
+}
+
+/**
+ * The plan a plan-only change adds: its one changed path, added, a slug-named `.md` directly under the plans directory.
+ * @param {{ root: string, changes: Array<{ status: string, path: string }>, config?: string }} args
+ */
+export function planFromChanges({ root, changes, config = undefined }) {
+  const dir = planDir(root, config);
+  const none = note => ({ plan: null, source: null, notes: [note], error: null });
+  if (changes.length !== 1) return none(`${changes.length} changed files, not one added plan`);
+  const [{ status, path: file }] = changes;
+  if (!ADDED.has(status)) return none(`${file} is ${status}, not added`);
+  const name = path.posix.basename(file);
+  if (path.posix.dirname(file) !== dir || !name.endsWith(".md") || !SLUG.test(name.slice(0, -".md".length))) return none(`${file} is not a plan directly under ${dir}/`);
+  return { plan: file, source: "changed files", notes: [], error: null };
+}
+
 export function parseArgs(argv, env = process.env) {
-  const opts = { root: process.cwd(), config: undefined, body: "", branch: "", format: "path", printDir: false };
+  const opts = { root: process.cwd(), config: undefined, body: "", branch: "", format: "path", printDir: false, changedFiles: null };
   let bodySources = 0;
   const value = (a, k) => {
     const v = argv[k];
@@ -123,6 +157,7 @@ export function parseArgs(argv, env = process.env) {
       if (inline !== null) throw new Error("--print-dir takes no value");
       opts.printDir = true;
     }
+    else if (a === "--changed-files") opts.changedFiles = path.resolve(take());
     else if (a === "--branch") opts.branch = inline ?? argv[++k] ?? "";
     else if (a === "--body-env") {
       opts.body = env[take()] ?? "";
@@ -136,6 +171,7 @@ export function parseArgs(argv, env = process.env) {
     } else throw new Error(`unknown argument: ${argv[k]}`);
   }
   if (bodySources > 1) throw new Error("--body-env and --body-file are exclusive");
+  if (opts.changedFiles && (bodySources || opts.branch || opts.printDir)) throw new Error("--changed-files does not combine with --body-env, --body-file, --branch or --print-dir");
   return opts;
 }
 
@@ -149,7 +185,9 @@ export function main(argv, out = { log: console.log, err: console.error }, env =
       return EXIT.RESOLVED;
     }
     format = opts.format;
-    result = resolvePlan(opts);
+    result = opts.changedFiles
+      ? planFromChanges({ root: opts.root, config: opts.config, changes: parseChangedFiles(fs.readFileSync(opts.changedFiles, "utf8")) })
+      : resolvePlan(opts);
   } catch (err) {
     out.err(`plan-from-pr: ${err.message}`);
     return EXIT.ERROR;

@@ -343,7 +343,7 @@ describe("config-check findings", () => {
 
   it("lets only the adapters nothing renders be null, each with a reason", () => {
     const root = project();
-    expect(ADAPTERS.filter(a => a.nullable).map(a => a.key)).toEqual(["ci.awsRegion", "ci.awsEnvironment", "report.prTemplate", "sync.overlays", "board", "guard.sandbox", "design.capture", "review.cross"]);
+    expect(ADAPTERS.filter(a => a.nullable).map(a => a.key)).toEqual(["ci.awsRegion", "ci.awsEnvironment", "ci.autoDispatch", "report.prTemplate", "sync.overlays", "board", "guard.sandbox", "design.capture", "review.cross"]);
     expect(errorsOf(withValue("guard.sandbox", null), root)).toEqual(["guard.sandbox reason"]);
     expect(errorsOf(withValue("design.capture", null), root)).toEqual(["design.capture reason"]);
     expect(check(withValue("reasons", { "design.capture": "No design rounds yet." }, withValue("design.capture", null)), root)).toEqual({ errors: [], warnings: [] });
