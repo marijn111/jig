@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["esnext"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "strict": true,
+    "noEmit": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "types": ["node", "vitest"],
+    "paths": {
+      "@/jig/*": ["./*"]
+    }
+  },
+  "include": ["__tests__"],
+  "exclude": ["__tests__/host"]
+}

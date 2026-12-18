@@ -1,0 +1,701 @@
+name: dod-checks
+
+# The static verifier node: every pull request is graded by the same checks, whoever wrote it.
+# workflow_dispatch exists because a pull request opened or pushed with GITHUB_TOKEN starts its
+# pull_request run only once someone approves it, so the graph dispatches this job for the PRs it opens
+# (unless it opened the PR with an App token, which starts the pull_request run itself).
+# Commands from the PR head's plan run here, so the jobs are split by trust: `prepare` assumes the AWS
+# role but runs only the base branch's code, `dod-checks` and the `unit-tests` shards run the PR's code with no
+# id-token permission and no AWS credentials, and `report` holds the write token but runs no repository code.
+
+on:
+  pull_request:
+    branches: {{config.ci.prBranches}}
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to grade (blank with `pr` set = the PR's head)"
+        required: false
+        type: string
+      pr:
+        description: "Pull request number: grade its head and upsert the DoD comment on it"
+        required: false
+        type: string
+      base:
+        description: "Base branch: prepare runs its code, and with `pr` blank the type-check baseline comes from it"
+        required: false
+        default: {{config.ci.baseBranch}}
+        type: choice
+        options: {{config.ci.prBranches}}
+      full:
+        description: "Grade every step's DoD lines, not only those of steps marked ✅ DONE"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  # {{#if config.ci.awsRegion}}
+  id-token: write
+  # {{/if}}
+
+concurrency:
+  group: dod-${{ inputs.pr || github.event.pull_request.number || inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # {{#if config.ci.awsEnvironment}}
+    environment: {{config.ci.awsEnvironment}}
+    # {{/if}}
+    permissions:
+      contents: read
+      pull-requests: read
+      # {{#if config.ci.awsRegion}}
+      id-token: write
+      # {{/if}}
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      head_sha: ${{ steps.scope.outputs.head_sha }}
+    steps:
+      - name: Is the change docs only
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          INPUT_PR: ${{ inputs.pr }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_BASE: ${{ inputs.base }}
+          DOCS_ONLY: '{{config.ci.docsOnly}}'
+        run: |
+          set -uo pipefail
+          answer() { echo "docs_only=$1" >> "$GITHUB_OUTPUT"; echo "::notice::$2"; exit 0; }
+          base="$EVENT_BASE" head="$EVENT_HEAD"
+          if [[ -z "$head" && -n "$INPUT_PR" ]]; then
+            [[ "$INPUT_PR" =~ ^[0-9]+$ ]] || answer false "pr is not a number: every check runs"
+            pr_json="$(gh api "repos/$REPO/pulls/$INPUT_PR")" || answer false "could not read #$INPUT_PR: every check runs"
+            base="$(jq -r '.base.sha' <<< "$pr_json")" head="${INPUT_REF:-$(jq -r '.head.sha' <<< "$pr_json")}"
+          elif [[ -z "$head" ]]; then
+            base="$INPUT_BASE" head="$INPUT_REF"
+          fi
+          if [[ -z "$EVENT_HEAD" ]]; then
+            head="$(gh api "repos/$REPO/commits/$head" --jq '.sha')" && [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
+              || answer false "could not resolve the commit to grade: every check runs"
+            echo "head_sha=$head" >> "$GITHUB_OUTPUT"
+          fi
+          files="$(gh api "repos/$REPO/compare/$base...$head" --jq 'if (.files | length) >= 300 then "more than 300 files changed" else .files[] | .filename, (.previous_filename // empty) end')" \
+            || answer false "could not list the changed files: every check runs"
+          [[ -n "${files//[[:space:]]/}" ]] || answer false "no changed files were listed: every check runs"
+          if grep -qvE -e "$DOCS_ONLY" <<< "$files"; then answer false "code changed: every check runs"; fi
+          answer true "only paths matching ci.docsOnly changed: the type check, the tests and the build are skipped"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "{{config.ci.nodeVersion}}"
+
+      - name: Install dependencies
+        run: |
+          {{config.ci.installLocked}}
+
+      # {{#if config.ci.awsRegion}}
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: {{config.ci.awsRegion}}
+          role-duration-seconds: 3600
+
+      # {{/if}}
+      - name: Prepare the checkout
+        # {{#if config.verify.secrets}}
+        env:
+          # {{#secrets config.verify.secrets}}
+        # {{/if}}
+        run: |
+          {{config.verify.prepare}}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dod-prepared
+          path: {{config.verify.prepareArtifact}}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  dod-checks:
+    name: dod-checks
+    needs: prepare
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+      head_sha: ${{ steps.target.outputs.head_sha }}
+      plan: ${{ steps.target.outputs.plan }}
+      dod_changed: ${{ steps.target.outputs.dod_changed }}
+      naming: ${{ steps.target.outcome }}
+      contract_removed: ${{ steps.target.outputs.contract_removed }}
+      install: ${{ steps.install.outcome }}
+      lock: ${{ steps.lock.outcome }}
+      lock_checked: ${{ steps.lock.outputs.checked }}
+      tsc: ${{ steps.tsc.outcome }}
+      build: ${{ steps.build.outcome }}
+      sync: ${{ steps.sync.outcome }}
+      plugin: ${{ steps.plugin.outcome }}
+      dod: ${{ steps.dod.outcome }}
+      dod_verdict: ${{ steps.dod.outputs.verdict }}
+    steps:
+      - name: Resolve the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          INPUT_PR: ${{ inputs.pr }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_BASE: ${{ inputs.base }}
+          PINNED: ${{ needs.prepare.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/pr-body.md"
+          : > "$body"
+          checkout="" branch="" base_ref="" pr="${EVENT_PR:-$INPUT_PR}"
+          if [[ -n "$pr" ]]; then
+            [[ "$pr" =~ ^[0-9]+$ ]] || { echo "::error::pr must be a pull request number, got '$pr'"; exit 1; }
+            gh api "repos/$REPO/pulls/$pr" > "$RUNNER_TEMP/pr.json"
+            branch="$(jq -r '.head.ref' "$RUNNER_TEMP/pr.json")"
+            base_ref="$(jq -r '.base.ref' "$RUNNER_TEMP/pr.json")"
+            jq -r '.body // ""' "$RUNNER_TEMP/pr.json" > "$body"
+            if [[ -z "$EVENT_PR" ]]; then
+              checkout="${INPUT_REF:-$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")}"
+            fi
+          else
+            [[ -n "$INPUT_REF" ]] || { echo "::error::dispatch needs ref or pr"; exit 1; }
+            checkout="$INPUT_REF" branch="$INPUT_REF" base_ref="$INPUT_BASE"
+          fi
+          if [[ -z "$EVENT_PR" && -n "$PINNED" ]]; then checkout="$PINNED"; fi
+          {
+            echo "pr=$pr"
+            echo "checkout=$checkout"
+            echo "branch=$branch"
+            echo "base_ref=$base_ref"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.checkout }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Name the plan and the baseline commit
+        id: target
+        env:
+          BRANCH: ${{ steps.pr.outputs.branch }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$EVENT_HEAD_SHA" ]]; then
+            if [[ "$(git rev-parse -q --verify "HEAD^2" || true)" == "$EVENT_HEAD_SHA" ]]; then
+              base_sha="$(git rev-parse HEAD^1)"
+            else
+              base_sha="$(git merge-base "$EVENT_BASE_SHA" HEAD)"
+            fi
+            head_sha="$EVENT_HEAD_SHA"
+          else
+            base_sha="$(git merge-base "origin/$BASE_REF" HEAD)"
+            head_sha="$(git rev-parse HEAD)"
+          fi
+          # The base's settings decide where plans live, so a PR cannot move its plan out of sight.
+          config="$RUNNER_TEMP/plan-config.json"
+          if git cat-file -e "$base_sha:jig.config.json" 2> /dev/null; then
+            git show "$base_sha:jig.config.json" > "$config"
+          elif [[ -f jig.config.json ]]; then
+            cp jig.config.json "$config"
+          else
+            echo '{}' > "$config"
+          fi
+          dirsum() { node -e 'const c=require("node:crypto"),f=require("node:fs"),p=require("node:path"),r=process.argv[1],h=c.createHash("sha256");const w=d=>{for(const n of f.readdirSync(d).sort()){const q=p.join(d,n);if(f.lstatSync(q).isDirectory())w(q);else h.update(p.relative(r,q)+"\0").update(f.readFileSync(q));}};w(r);process.stdout.write(h.digest("hex"))' "$1"; }
+          base_bin="" base_bin_sum="" pfp="jig/bin/plan-from-pr.mjs"
+          if git cat-file -e "$base_sha:jig/bin" 2> /dev/null; then
+            mkdir -p "$RUNNER_TEMP/base-bin"
+            git archive "$base_sha" jig/bin | tar -x -C "$RUNNER_TEMP/base-bin"
+            base_bin="$RUNNER_TEMP/base-bin/jig/bin"
+            [[ -f "$base_bin/plan-from-pr.mjs" ]] || { echo "::error::the base's jig/bin has no plan-from-pr.mjs"; exit 1; }
+            base_bin_sum="$(dirsum "$base_bin")"
+            pfp="$base_bin/plan-from-pr.mjs"
+          else
+            echo "::notice::the base has no jig/bin, so this tree's graders name the plan and grade both contracts"
+          fi
+          code=0
+          plan="$(node "$pfp" --config "$config" --body-file "$RUNNER_TEMP/pr-body.md" --branch "$BRANCH")" || code=$?
+          case "$code" in
+            0) echo "::notice::grading the DoD of $plan" ;;
+            3) plan="" ; echo "::notice::this pull request names no plan; the DoD is not graded" ;;
+            *) exit "$code" ;;
+          esac
+          has_dod() { grep -qE '^## Definition of Done[[:space:]]*$'; }
+          section() { awk '/^## /{on = ($0 ~ /^## Definition of Done[[:space:]]*$/)} on'; }
+          plan_dir="$(node "$pfp" --config "$config" --print-dir)"
+          own=""
+          if [[ "$BRANCH" =~ ^(refs/heads/)?(anvil|forge)/([A-Za-z0-9][A-Za-z0-9._-]*)$ ]]; then
+            own="$plan_dir/${BASH_REMATCH[3]}.md"
+            if [[ "${BASH_REMATCH[2]}" == anvil && "${BASH_REMATCH[3]}" =~ ^(.+)-s[0-9]+$ ]]; then own="$own $plan_dir/${BASH_REMATCH[1]}.md"; fi
+          fi
+          base_path="$plan" contract_removed=""
+          changes="$(git -c core.quotepath=off diff --name-status -M --diff-filter=DMR "$base_sha" HEAD -- "$plan_dir")"
+          while IFS=$'\t' read -r status old new; do
+            [[ -n "$status" ]] || continue
+            if [[ "$status" == R* && -n "$plan" && "$new" == "$plan" ]]; then base_path="$old"; continue; fi
+            if [[ "$status" == R* && -z "$plan" && "$new" == "$plan_dir/archive/"* && " $own " == *" $old "* ]]; then
+              plan="$new" base_path="$old"
+              echo "::notice::grading the DoD of $plan, the plan this branch names, moved into the archive"
+              continue
+            fi
+            [[ "$status" == M* && "$old" == "$plan" ]] && continue
+            git show "$base_sha:$old" > "$RUNNER_TEMP/removed.md"
+            has_dod < "$RUNNER_TEMP/removed.md" || continue
+            if [[ "$status" == M* ]] && has_dod < "$old"; then
+              if [[ "$(section < "$RUNNER_TEMP/removed.md")" == "$(section < "$old")" ]]; then continue; fi
+              if git show "refs/remotes/origin/{{config.ci.baseBranch}}:$old" > "$RUNNER_TEMP/gated.md" 2> /dev/null \
+                && [[ "$(section < "$RUNNER_TEMP/gated.md")" == "$(section < "$old")" ]]; then continue; fi
+            elif [[ "$status" == R100 && "$new" == "$plan_dir/archive/"* ]]; then
+              continue
+            fi
+            contract_removed="${contract_removed:+$contract_removed }$old"
+          done <<< "$changes"
+          [[ -z "$contract_removed" ]] || echo "::error::this pull request deletes, strips, renames away or, without naming its plan, edits the Definition of Done in $contract_removed"
+          base_has_plan=false base_has_dod=false dod_changed=false contract_sum=""
+          if [[ -n "$plan" ]] && git cat-file -e "$base_sha:$base_path" 2> /dev/null; then
+            base_has_plan=true
+            git show "$base_sha:$base_path" > "$RUNNER_TEMP/contract.md"
+            contract_sum="$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$RUNNER_TEMP/contract.md")"
+            if has_dod < "$RUNNER_TEMP/contract.md"; then base_has_dod=true; fi
+            if [[ "$(section < "$RUNNER_TEMP/contract.md")" != "$(section < "$plan")" ]]; then
+              dod_changed=true
+              echo "::warning::this pull request edits the Definition of Done of $plan; the base's contract is graded as well"
+            fi
+          fi
+          {
+            echo "base_sha=$base_sha"
+            echo "head_sha=$head_sha"
+            echo "plan=$plan"
+            echo "base_has_plan=$base_has_plan"
+            echo "base_has_dod=$base_has_dod"
+            echo "dod_changed=$dod_changed"
+            echo "contract_removed=$contract_removed"
+            echo "base_bin=$base_bin"
+            echo "base_bin_sum=$base_bin_sum"
+            echo "contract_sum=$contract_sum"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Require the prepared checkout
+        if: ${{ needs.prepare.result != 'success' }}
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+        run: |
+          echo "::error::the prepare job ended '$PREPARE', so nothing on this pull request was type-checked, tested, built or graded"
+          exit 1
+
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: "{{config.ci.nodeVersion}}"
+
+      - name: Install dependencies
+        id: install
+        run: |
+          {{config.ci.install}}
+          git checkout -- package-lock.json package.json
+
+      - uses: actions/download-artifact@v4
+        id: prepared
+        with:
+          name: dod-prepared
+          path: .
+
+      - name: Type check (new errors only)
+        id: tsc
+        if: ${{ !cancelled() && steps.prepared.outcome == 'success' && needs.prepare.outputs.docs_only != 'true' }}
+        env:
+          BASE_SHA: ${{ steps.target.outputs.base_sha }}
+          BASE_BIN: ${{ steps.target.outputs.base_bin }}
+          BASE_BIN_SUM: ${{ steps.target.outputs.base_bin_sum }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/tsc-diff/tsc-diff.mjs"
+          baseline="$RUNNER_TEMP/tsc-base.json"
+          config="$RUNNER_TEMP/jig.config.json"
+          # tsc-diff runs from a copy of the base's jig/bin, checked against the hash taken before any PR code ran.
+          mkdir -p "$RUNNER_TEMP/tsc-diff"
+          dirsum() { node -e 'const c=require("node:crypto"),f=require("node:fs"),p=require("node:path"),r=process.argv[1],h=c.createHash("sha256");const w=d=>{for(const n of f.readdirSync(d).sort()){const q=p.join(d,n);if(f.lstatSync(q).isDirectory())w(q);else h.update(p.relative(r,q)+"\0").update(f.readFileSync(q));}};w(r);process.stdout.write(h.digest("hex"))' "$1"; }
+          if [[ -n "${BASE_BIN:-}" ]]; then
+            [[ -f "$BASE_BIN/tsc-diff.mjs" && "$(dirsum "$BASE_BIN")" == "${BASE_BIN_SUM:-}" ]] \
+              || { echo "::error::the base's jig/bin has no tsc-diff.mjs, or it changed after it was extracted"; exit 1; }
+            cp -R "$BASE_BIN/." "$RUNNER_TEMP/tsc-diff/"
+          else
+            cp jig/bin/tsc-diff.mjs jig/bin/config-check.mjs "$RUNNER_TEMP/tsc-diff/"
+          fi
+          # The base's settings decide which projects count and which errors are environmental.
+          if git cat-file -e "$BASE_SHA:jig.config.json" 2> /dev/null; then
+            git show "$BASE_SHA:jig.config.json" > "$config"
+          elif [[ -f jig.config.json ]]; then
+            cp jig.config.json "$config"
+          else
+            echo '{}' > "$config"
+          fi
+          projects="$(node "$tool" --config "$config" --list-projects)"
+          args=(--config "$config")
+          while IFS= read -r p; do if [[ -n "$p" ]]; then args+=(--project "$p"); fi; done <<< "$projects"
+          if git diff --quiet "$BASE_SHA" HEAD -- package.json package-lock.json; then
+            head="$(git rev-parse HEAD)"
+            trap 'git -c advice.detachedHead=false checkout --quiet "$head"' EXIT
+            git -c advice.detachedHead=false checkout --quiet "$BASE_SHA"
+            node "$tool" "${args[@]}" --write-baseline "$baseline"
+            git -c advice.detachedHead=false checkout --quiet "$head"
+          else
+            echo '{ "errors": [] }' > "$baseline"
+            echo "::notice::package.json or package-lock.json changed: every type error counts, the base's included"
+          fi
+          code=0
+          node "$tool" "${args[@]}" --baseline "$baseline" --format=md > "$RUNNER_TEMP/tsc.md" || code=$?
+          cat "$RUNNER_TEMP/tsc.md"
+          exit "$code"
+
+      - name: Build
+        id: build
+        if: ${{ !cancelled() && steps.prepared.outcome == 'success' && needs.prepare.outputs.docs_only != 'true' }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=7168
+          LOCK_PEERS: "{{config.verify.lockPeers}}"
+        run: |
+          set -euo pipefail
+          # A package the install left out is installed at the version the lock pins.
+          for pkg in $LOCK_PEERS; do
+            node -e 'require.resolve(process.argv[1])' "$pkg" 2>/dev/null && continue
+            version="$(node -e 'const l = require("./package-lock.json"); process.stdout.write(String(((l.packages || {})["node_modules/" + process.argv[1]] || {}).version || ""))' "$pkg")"
+            [[ -n "$version" ]] || { echo "::error::$pkg is missing and package-lock.json pins no version of it"; exit 1; }
+            npm install "$pkg@$version" --no-save --legacy-peer-deps --no-audit --no-fund
+          done
+          git diff --quiet -- package.json package-lock.json || { echo "::error::installing the lock peers changed package.json or package-lock.json"; exit 1; }
+          {{config.verify.buildEnv}} write
+          trap '{{config.verify.buildEnv}} remove' EXIT
+          {{config.verify.build}}
+
+      - name: Check the vendored jig copies
+        id: sync
+        if: ${{ !cancelled() }}
+        run: npm run sync:jig:check
+
+      - name: Install Claude Code CLI (the pinned version)
+        id: cli
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.claude' jig/versions.json)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::warning::jig/versions.json claude is not a version: '$version'"; exit 1; }
+          npm i -g "@anthropic-ai/claude-code@$version" --no-audit --no-fund
+
+      - name: Validate the jig plugin
+        id: plugin
+        if: ${{ !cancelled() }}
+        env:
+          CLI: ${{ steps.cli.outcome }}
+        run: |
+          set -euo pipefail
+          # The shim always runs: it also checks the hook shapes, model tokens and eval cases the CLI does not read.
+          if [[ "$CLI" == "success" ]] && command -v claude > /dev/null; then
+            claude plugin validate --strict jig/.claude-plugin/plugin.json
+            claude plugin validate --strict jig/.claude-plugin/marketplace.json
+          else
+            echo "::warning::the pinned Claude CLI did not install; the shim validates the plugin alone"
+          fi
+          node jig/bin/validate-shim.mjs jig --project .
+
+      - name: Grade the Definition of Done
+        id: dod
+        if: ${{ !cancelled() && steps.prepared.outcome == 'success' && (steps.target.outputs.plan != '' || steps.target.outputs.contract_removed != '') }}
+        env:
+          AWS_ACCESS_KEY_ID: ""
+          AWS_SECRET_ACCESS_KEY: ""
+          AWS_SESSION_TOKEN: ""
+          GH_TOKEN: ""
+          PLAN: ${{ steps.target.outputs.plan }}
+          FULL: ${{ inputs.full }}
+          BASE_HAS_PLAN: ${{ steps.target.outputs.base_has_plan }}
+          BASE_HAS_DOD: ${{ steps.target.outputs.base_has_dod }}
+          CONTRACT_REMOVED: ${{ steps.target.outputs.contract_removed }}
+          BASE_BIN: ${{ steps.target.outputs.base_bin }}
+          BASE_BIN_SUM: ${{ steps.target.outputs.base_bin_sum }}
+          CONTRACT_SUM: ${{ steps.target.outputs.contract_sum }}
+          NODE_OPTIONS: --max-old-space-size=7168
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/dod.md"
+          {{config.verify.buildEnv}} write || echo "::warning::build-env write exited $?; the DoD lines run without the dummy .env"
+          trap '{{config.verify.buildEnv}} remove || true' EXIT
+          finish() {
+            echo "verdict=$1" >> "$GITHUB_OUTPUT"
+            case "$1" in
+              DOD_GREEN | DOD_UNPROVEN | NOT_GRADED) exit 0 ;;
+              DOD_RED) echo "::error::the Definition of Done${PLAN:+ of $PLAN} is red"; exit 1 ;;
+              *) echo "::error::the Definition of Done${PLAN:+ of $PLAN} could not be graded"; exit 2 ;;
+            esac
+          }
+          if [[ -n "${CONTRACT_REMOVED:-}" ]]; then
+            echo "**Definition of Done: DOD_RED** — this pull request deletes, strips, renames away or, without naming its plan, edits the contract in \`$CONTRACT_REMOVED\`." > "$out"
+            finish DOD_RED
+          fi
+          args=(--root "$PWD" --kinds value,spec,regression,presence --format=md)
+          [[ "$FULL" == "true" ]] || args+=(--done-only)
+          # 0 green, 1 red, 3 unproven, 4 the plan has no DoD chapter; anything else is an error (2).
+          dirsum() { node -e 'const c=require("node:crypto"),f=require("node:fs"),p=require("node:path"),r=process.argv[1],h=c.createHash("sha256");const w=d=>{for(const n of f.readdirSync(d).sort()){const q=p.join(d,n);if(f.lstatSync(q).isDirectory())w(q);else h.update(p.relative(r,q)+"\0").update(f.readFileSync(q));}};w(r);process.stdout.write(h.digest("hex"))' "$1"; }
+          filesum() { node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$1"; }
+          grade() {
+            local code=0 runner=(npm run --silent dod --)
+            : > "$RUNNER_TEMP/$2.err"
+            if [[ -n "${BASE_BIN:-}" ]]; then
+              runner=(env "PATH=$PWD/node_modules/.bin:$PATH" "$(command -v node)" "$BASE_BIN/dod-run.mjs")
+              if [[ ! -f "$BASE_BIN/dod-run.mjs" || "$(dirsum "$BASE_BIN" 2> /dev/null)" != "${BASE_BIN_SUM:-}" ]]; then
+                echo "the base's jig/bin in $BASE_BIN has no dod-run.mjs, or it changed after it was extracted" > "$RUNNER_TEMP/$2.err"
+                runner=(false)
+              elif [[ "$2" == base && "$(filesum "$1" 2> /dev/null)" != "${CONTRACT_SUM:-}" ]]; then
+                echo "the base's contract in $1 changed after it was extracted" > "$RUNNER_TEMP/$2.err"
+                runner=(false)
+              fi
+            fi
+            "${runner[@]}" "${@:3}" "$1" "${args[@]}" > "$RUNNER_TEMP/$2.md" 2>> "$RUNNER_TEMP/$2.err" || code=$?
+            [[ "${runner[0]}" != false ]] || code=2
+            cat "$RUNNER_TEMP/$2.err" >&2
+            cat "$RUNNER_TEMP/$2.md"
+            if [[ "$code" == 2 ]] && grep -q 'has no `## Definition of Done` chapter' "$RUNNER_TEMP/$2.err"; then code=4; fi
+            case "$code" in 0 | 1 | 3 | 4) ;; *) code=2 ;; esac
+            if [[ "$code" == 2 || "$code" == 4 ]]; then
+              { echo "**Definition of Done: DOD_ERROR**"; echo; echo '```text'; cat "$RUNNER_TEMP/$2.err"; echo '```'; } > "$RUNNER_TEMP/$2.md"
+            fi
+            return "$code"
+          }
+          head=0
+          grade "$PLAN" head || head=$?
+          if [[ "$BASE_HAS_DOD" != "true" ]]; then
+            cp "$RUNNER_TEMP/head.md" "$out"
+            case "$head" in
+              0) finish DOD_GREEN ;;
+              1) finish DOD_RED ;;
+              3) finish DOD_UNPROVEN ;;
+              4)
+                if [[ "$BASE_HAS_PLAN" == "true" ]]; then
+                  echo "**Definition of Done: not graded** — \`$PLAN\` predates the DoD contract." > "$out"
+                  finish NOT_GRADED
+                fi
+                echo "**Definition of Done: DOD_ERROR** — \`$PLAN\` is a new plan with no \`## Definition of Done\` chapter." > "$out"
+                finish DOD_ERROR ;;
+              *) finish DOD_ERROR ;;
+            esac
+          fi
+          # The base's lines are graded for the steps either copy marks done, so a step this PR completes
+          # is held to the line the base wrote for it.
+          base_args=()
+          [[ "$FULL" == "true" ]] || base_args=(--done-from "$PLAN")
+          base=0
+          grade "$RUNNER_TEMP/contract.md" base "${base_args[@]}" || base=$?
+          {
+            echo "#### The contract on this tree"; echo; cat "$RUNNER_TEMP/head.md"; echo
+            echo "#### The contract on the base"; echo; cat "$RUNNER_TEMP/base.md"
+          } > "$out"
+          if [[ " $head $base " == *" 2 "* || " $head $base " == *" 4 "* ]]; then finish DOD_ERROR; fi
+          if [[ " $head $base " == *" 1 "* ]]; then finish DOD_RED; fi
+          if [[ " $head $base " == *" 0 "* ]]; then finish DOD_GREEN; fi
+          finish DOD_UNPROVEN
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: dod-report
+          path: |
+            ${{ runner.temp }}/tsc.md
+            ${{ runner.temp }}/dod.md
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+      - name: Lock accepted by npm ci
+        id: lock
+        if: ${{ !cancelled() && steps.target.outcome == 'success' && steps.node.outcome == 'success' }}
+        env:
+          BASE_SHA: ${{ steps.target.outputs.base_sha }}
+        run: |
+          set -uo pipefail
+          if [[ -n "$BASE_SHA" ]] && git diff --quiet "$BASE_SHA" HEAD -- package.json package-lock.json; then
+            echo "checked=false" >> "$GITHUB_OUTPUT"
+            echo "package.json and package-lock.json are unchanged; not checked"
+            exit 0
+          fi
+          echo "checked=true" >> "$GITHUB_OUTPUT"
+          if ! git diff --quiet HEAD -- package.json package-lock.json; then
+            echo "::warning::an earlier step changed package.json or package-lock.json; checking the committed copies"
+            git checkout HEAD -- package.json package-lock.json || { echo "::error::could not restore the committed package.json and package-lock.json"; exit 1; }
+          fi
+          version="$(npm --version)"
+          if npm ci --dry-run --ignore-scripts --no-audit --no-fund > "$RUNNER_TEMP/lock.log" 2>&1; then
+            echo "npm $version ci --dry-run finds no version mismatch in package-lock.json (tarballs and integrity are checked by the install, not here)"
+            exit 0
+          fi
+          if grep -E '^npm error (Missing|Invalid)' "$RUNNER_TEMP/lock.log" > "$RUNNER_TEMP/lock.diag"; then
+            head -20 "$RUNNER_TEMP/lock.diag"
+            echo "::error::npm $version ci rejects package-lock.json. Regenerate it with this npm: npx -y npm@$version install --package-lock-only --ignore-scripts"
+          elif grep -qE '^npm error code (ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|E5[0-9][0-9])' "$RUNNER_TEMP/lock.log"; then
+            tail -20 "$RUNNER_TEMP/lock.log"
+            echo "::error::npm $version ci --dry-run could not reach the registry; run the check again"
+          else
+            tail -20 "$RUNNER_TEMP/lock.log"
+            echo "::error::npm $version ci --dry-run failed without naming a lock mismatch; see the log above"
+          fi
+          exit 1
+
+  unit-tests:
+    name: unit tests ${{ matrix.shard }}
+    needs: prepare
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: {{config.verify.unitShards}}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.head_sha || inputs.ref || (inputs.pr && format('refs/pull/{0}/head', inputs.pr)) || '' }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "{{config.ci.nodeVersion}}"
+
+      - name: Install dependencies
+        run: |
+          {{config.ci.install}}
+          git checkout -- package-lock.json package.json
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dod-prepared
+          path: .
+
+      - name: Unit tests
+        env:
+          JIG_SHARD: ${{ matrix.shard }}
+          JIG_SHARDS: ${{ strategy.job-total }}
+        run: |
+          {{config.verify.static}}
+
+  report:
+    name: report
+    needs: [prepare, dod-checks, unit-tests]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: dod-report
+          path: ${{ runner.temp }}/parts
+
+      - name: Report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.dod-checks.outputs.pr || github.event.pull_request.number || inputs.pr }}
+          HEAD_SHA: ${{ needs.dod-checks.outputs.head_sha }}
+          PLAN: ${{ needs.dod-checks.outputs.plan }}
+          DOD_CHANGED: ${{ needs.dod-checks.outputs.dod_changed }}
+          NAMING: ${{ needs.dod-checks.outputs.naming }}
+          CONTRACT_REMOVED: ${{ needs.dod-checks.outputs.contract_removed }}
+          INSTALL: ${{ needs.dod-checks.outputs.install }}
+          LOCK: ${{ needs.dod-checks.outputs.lock }}
+          LOCK_CHECKED: ${{ needs.dod-checks.outputs.lock_checked }}
+          PREPARE: ${{ needs.prepare.result }}
+          TSC: ${{ needs.dod-checks.outputs.tsc }}
+          TEST: ${{ needs.unit-tests.result }}
+          DOCS_ONLY: ${{ needs.prepare.outputs.docs_only }}
+          BUILD: ${{ needs.dod-checks.outputs.build }}
+          SYNC: ${{ needs.dod-checks.outputs.sync }}
+          PLUGIN: ${{ needs.dod-checks.outputs.plugin }}
+          DOD: ${{ needs.dod-checks.outputs.dod }}
+          DOD_VERDICT: ${{ needs.dod-checks.outputs.dod_verdict }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          parts="$RUNNER_TEMP/parts"
+          report="$RUNNER_TEMP/report.md"
+          {
+            echo "<!-- jig:dod -->"
+            echo "### dod-checks — [run]($RUN_URL) at \`${HEAD_SHA:0:12}\`"
+            echo
+            echo "| Check | Outcome |"
+            echo "| --- | --- |"
+            echo "| Prepare (base branch, AWS) | ${PREPARE:-skipped} |"
+            echo "| Name the plan | ${NAMING:-skipped} |"
+            echo "| Install dependencies | ${INSTALL:-skipped} |"
+            lock_row="${LOCK:-skipped}"
+            [[ "$LOCK_CHECKED" == "false" ]] && lock_row="not needed (lockfile unchanged)"
+            echo "| Lockfile check | $lock_row |"
+            skip="skipped"
+            [[ "$DOCS_ONLY" == "true" ]] && skip="skipped (docs only)"
+            outcome() { [[ -z "$1" || "$1" == skipped ]] && echo "$skip" || echo "$1"; }
+            echo "| Type check (new errors only) | $(outcome "$TSC") |"
+            echo "| Unit tests | $(outcome "$TEST") |"
+            echo "| Build | $(outcome "$BUILD") |"
+            echo "| jig copies (sync:jig:check) | ${SYNC:-skipped} |"
+            echo "| jig plugin (validate) | ${PLUGIN:-skipped} |"
+            echo "| Definition of Done${PLAN:+ (\`$PLAN\`)} | ${DOD_VERDICT:-${DOD:-skipped}} |"
+            if [[ "$DOD_CHANGED" == "true" ]]; then
+              echo
+              echo "> ⚠️ This pull request edits the plan's \`## Definition of Done\`. Both its contract and the base's are graded."
+            fi
+            for part in tsc dod; do
+              if [[ -s "$parts/$part.md" ]]; then echo; cat "$parts/$part.md"; fi
+            done
+          } > "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          [[ -n "$PR" ]] || exit 0
+          if [[ ! "$PR" =~ ^[0-9]+$ ]] || ! gh api "repos/$REPO/pulls/$PR" > /dev/null 2>&1; then
+            echo "::warning::#$PR is not a pull request of $REPO, so the report stays in the run summary"
+            exit 0
+          fi
+          create=false
+          [[ -n "$PLAN" || -n "$CONTRACT_REMOVED" || -n "$DOD_VERDICT" || "$NAMING" != "success" || "$PREPARE" != "success" || "$LOCK" == "failure" ]] && create=true
+          if (( $(wc -c < "$report") > 60000 )); then
+            head -c 60000 "$report" > "$report.cut"
+            printf '\n\n… cut at 60000 bytes; the full report is in the run summary.\n' >> "$report.cut"
+            mv "$report.cut" "$report"
+          fi
+          ids="$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and ((.body // "") | startswith("<!-- jig:dod -->"))) | .id')"
+          id="${ids%%$'\n'*}"
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$report" > /dev/null
+          elif [[ "$create" == "true" ]]; then
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$report" > /dev/null
+          fi

@@ -1,0 +1,266 @@
+[
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npx ampx sandbox delete",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npx ampx sandbox delete --yes",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "AWS_PROFILE=example-dev npx ampx sandbox delete --identifier devlaptop -y",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npx ampx sandbox delete --identifier=anvil-agentic",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cd amplify && npx @aws-amplify/backend-cli sandbox delete --identifier ci",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npx ampx@latest sandbox delete",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npx ampx sandbox delete --identifier anvilx --identifier dev",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "AWS_PROFILE=example-dev npx ampx sandbox delete --identifier anvilpool1 --yes",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "npx ampx sandbox delete --identifier=anvilpool2 -y",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "bash scripts/verify/live-verify.sh down anvilpool1",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cd /tmp && ./scripts/verify/live-verify.sh down anvil-pool-2",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "bash scripts/verify/live-verify.sh full anvilpool1",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "bash scripts/verify/live-verify.sh up anvilpool2",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "bash scripts/verify/live-verify.sh down \"$POOL_ID\"",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "LIVE_VERIFY_POOL_RESET=0 bash scripts/verify/live-verify.sh down anvilpool1",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo LIVE_VERIFY_POOL_RESET=1 && bash scripts/verify/live-verify.sh down anvilpool1",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "export LIVE_VERIFY_POOL_RESET=1; bash scripts/verify/live-verify.sh down anvilpool2",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "LIVE_VERIFY_POOL_RESET=1 true && npx ampx sandbox delete --identifier anvilpool1 --yes",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "LIVE_VERIFY_POOL_RESET=1 env -u LIVE_VERIFY_POOL_RESET bash scripts/verify/live-verify.sh down anvilpool1",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "exec -a LIVE_VERIFY_POOL_RESET=1 bash scripts/verify/live-verify.sh down anvilpool1",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "bash -c 'bash scripts/verify/live-verify.sh down ANVILPOOL7'",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "bash scripts/verify/live-verify.sh full --pool anvilpool1",
+      "description": "fixture"
+    }
+  }
+]

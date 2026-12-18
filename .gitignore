@@ -1,1 +1,6 @@
 node_modules
+.anvil-runs
+.jig/current-step.json
+/jig-prepared.txt
+.jig/live/
+.claude/worktrees/

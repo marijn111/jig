@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "jig/config.schema.json",
+  "title": "jig.config.json",
+  "description": "The project overlay: every project-specific value the jig core calls. `node jig/bin/config-check.mjs` is the authority; this schema gives editors the same shape.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ci", "plan", "memory", "verify", "report", "sync", "board", "guard", "review"],
+  "$defs": {
+    "path": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(?:/|$))(?!.*//)(?!.*/$)[A-Za-z0-9._/-]+$" },
+    "command": { "type": "string", "pattern": "^\\S(?:[^\\r\\n]*\\S)?$" },
+    "branch": { "type": "string", "pattern": "^(?![-/.])(?!.*(?:\\.\\.|//|@\\{|\\.lock$|/$|\\.$))[A-Za-z0-9._/-]{1,200}$" },
+    "ere": { "type": "string", "minLength": 1, "pattern": "^[^'\\r\\n]+$" },
+    "nodeId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,100}$" },
+    "options": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{8}$" } }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "ci": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outputDir", "baseBranch", "prBranches", "awsRegion", "nodeVersion", "install", "installLocked", "driver", "driverLib", "docsOnly"],
+      "properties": {
+        "outputDir": { "$ref": "#/$defs/path", "description": "Where sync-jig renders jig/ci/*.yml; never inside .claude/, .jig/ or jig/." },
+        "baseBranch": { "$ref": "#/$defs/branch", "description": "The integration branch the loop merges before each step and pins jig/bin from." },
+        "prBranches": { "type": "string", "pattern": "^\\[[^\\s,\\[\\]]+(?:, [^\\s,\\[\\]]+)*\\]$", "description": "A YAML flow sequence of PR base branches written `[a, b]`, rendered verbatim into `branches:` and the dispatch `base` options; includes baseBranch." },
+        "awsRegion": { "oneOf": [{ "type": "string", "pattern": "^[a-z]{2}(?:-[a-z]+)+-\\d+$" }, { "type": "null" }], "description": "The AWS region the OIDC role is assumed in; null (with reasons[\"ci.awsRegion\"]) for a project that assumes no AWS role, which drops the templates' role steps." },
+        "awsEnvironment": { "oneOf": [{ "type": "string", "pattern": "^[A-Za-z0-9._-]{1,255}$" }, { "type": "null" }], "description": "The GitHub Environment the jobs that assume the OIDC role run in, so the role's trust policy can require `repo:<owner>/<repo>:environment:<name>`; null (with reasons[\"ci.awsEnvironment\"]) or absent runs them in none." },
+        "nodeVersion": { "type": ["integer", "string"], "pattern": "^\\d+(?:\\.\\d+){0,2}$", "minimum": 1, "description": "The Node version CI jobs and cloud workers install." },
+        "install": { "$ref": "#/$defs/command", "description": "The dependency install every CI job runs." },
+        "installLocked": { "$ref": "#/$defs/command", "description": "The dependency install of the graph's and dod-checks' prepare jobs, which may mint an OIDC token: from the base's lock alone, with no fallback that resolves from the registry. Install scripts still run. The live gate's deploy job installs the pull request's own dependencies with ci.install by design." },
+        "driver": { "$ref": "#/$defs/path", "description": "The headless orchestrator a graph worker runs." },
+        "driverLib": { "$ref": "#/$defs/path", "description": "The lib/ directory beside ci.driver that it sources; pinned with it." },
+        "docsOnly": { "$ref": "#/$defs/ere", "description": "A POSIX ERE every changed path of a docs-only pull request matches; dod-checks then skips the type check, the tests and the build. `^$` for never." }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dir", "maxSteps"],
+      "properties": {
+        "dir": { "$ref": "#/$defs/path", "description": "Where plans live." },
+        "maxSteps": { "type": "integer", "minimum": 1, "description": "The most steps plan-lint accepts in one plan." }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dir"],
+      "properties": {
+        "dir": { "$ref": "#/$defs/path", "description": "Where agents keep the project's durable notes, one file per domain, indexed in CLAUDE.md; the commands name it." }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prepare", "prepareArtifact", "tsc", "tscIgnore", "static", "unitShards", "build", "buildEnv", "lockPeers", "live", "liveProfile", "liveTrigger", "e2e", "liveEvidence", "secrets", "liveLogs"],
+      "properties": {
+        "prepare": { "$ref": "#/$defs/command", "description": "Prepares a checkout (build outputs a fresh clone lacks)." },
+        "prepareArtifact": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*$", "description": "The file verify.prepare writes." },
+        "tsc": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/path" }, "description": "The tsconfig projects tsc-diff type-checks." },
+        "tscIgnore": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Regexes over `TS<code>: <message>` that tsc-diff leaves out." },
+        "static": { "$ref": "#/$defs/command", "description": "The static test suite, run once per shard with JIG_SHARD and JIG_SHARDS set." },
+        "unitShards": { "type": "string", "pattern": "^\\[1(?:, [0-9]+)*\\]$", "description": "The shards dod-checks runs verify.static in, a YAML flow sequence counting up from 1 (`[1, 2, 3]`)." },
+        "build": { "$ref": "#/$defs/command", "description": "The production build." },
+        "buildEnv": { "$ref": "#/$defs/command", "description": "Called with `write` and `remove` around the build." },
+        "lockPeers": { "type": "string", "pattern": "^(?:[^\\s,]+(?: +[^\\s,]+)*)?$", "description": "Space-separated packages the install leaves out, installed at the lock's version; an empty string for none." },
+        "live": { "$ref": "#/$defs/command", "description": "The live-gate command: `--identifier/--serve/--profile/--evidence-dir`, and `--teardown`." },
+        "liveProfile": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "liveTrigger": { "$ref": "#/$defs/ere", "description": "A POSIX ERE over changed paths that makes a PR need the live-gate." },
+        "e2e": { "$ref": "#/$defs/path", "description": "The directory of the end-to-end specs verify.live runs; a plan's live: lines name a spec under it." },
+        "liveEvidence": { "$ref": "#/$defs/path", "description": "Where verify.live's toolkit writes Playwright evidence; the key names the path, it does not move the writer." },
+        "secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^(?!GITHUB_|ACTIONS_|RUNNER_|JIG_|CLAUDE_|ANTHROPIC_|(?:GH_TOKEN|PATH|HOME|CI|PROFILE|TRUE|FALSE|NULL|YES|NO|ON|OFF|Y|N)$)[A-Z][A-Z0-9_]{0,99}$" }, "description": "Repository secrets the prepare steps, the live-gate's live step and its backstop teardown get as environment variables of the same name; `[]` for none. Never a name GitHub, jig, Claude or the runner already uses, nor an AWS_ name while ci.awsRegion is set (config-check). verify.prepare and verify.live must not write one into verify.prepareArtifact, the live evidence or the live logs: those leave the step unmasked." },
+        "liveLogs": { "$ref": "#/$defs/path", "description": "Where verify.live writes its logs; the key names the path, it does not move the writer." }
+      }
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prTemplate", "prTitlePrefix"],
+      "properties": {
+        "prTemplate": { "oneOf": [{ "$ref": "#/$defs/path" }, { "type": "null" }] },
+        "prTitlePrefix": { "type": "string", "minLength": 1, "pattern": "^[^\\r\\n]+$" }
+      }
+    },
+    "sync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["overlays"],
+      "properties": {
+        "overlays": { "oneOf": [{ "$ref": "#/$defs/path" }, { "type": "null" }], "description": "The directory of the project's overlays: each file sits at a jig command's, agent's or skill's SKILL.md path (`commands/anvil.md`), and its `<!-- jig:slot <name> -->` sections replace jig's generic defaults when sync-jig renders that file. A real directory inside the repository, never inside .claude/ or jig/. null (with reasons[\"sync.overlays\"]) renders the defaults." }
+      }
+    },
+    "design": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "capture": { "oneOf": [{ "$ref": "#/$defs/command" }, { "type": "null" }], "description": "The design round capture the graph's read-only design-capture job runs for each round that waits on a pick: it takes `--manifest <round>/manifest.json --out <dir>` and writes the images and a capture.json there. Absent, or null with reasons[\"design.capture\"], renders no capture job, and the report sets such a round's gallery to say the project takes no screenshots." }
+      }
+    },
+    "board": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["owner", "number", "project", "statusField", "sizeField", "status", "size"],
+          "properties": {
+            "owner": { "type": "string", "minLength": 1 },
+            "number": { "type": "integer", "minimum": 1 },
+            "project": { "$ref": "#/$defs/nodeId" },
+            "statusField": { "$ref": "#/$defs/nodeId" },
+            "sizeField": { "$ref": "#/$defs/nodeId" },
+            "status": { "$ref": "#/$defs/options" },
+            "size": { "$ref": "#/$defs/options" }
+          }
+        }
+      ]
+    },
+    "guard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sandbox"],
+      "properties": {
+        "sandbox": {
+          "description": "The sandbox tool the headless guardrail keeps a worker from deleting or deploying over; null (with reasons.guard.sandbox) when the project has none.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cli", "delete", "idFlag", "ephemeral"],
+              "dependentRequired": {
+                "pool": ["poolReset"],
+                "poolReset": ["pool"],
+                "deployScript": ["pool", "deployVerbs"],
+                "deployVerbs": ["deployScript"],
+                "poolFlag": ["pool"],
+                "idLength": ["pool"]
+              },
+              "properties": {
+                "cli": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^\\S+$" }, "description": "The tool's program names: a bare name, or an npm package name." },
+                "delete": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^\\S+$" }, "description": "The subcommand words that make a delete, in order." },
+                "idFlag": { "type": "string", "pattern": "^-\\S*$", "description": "The flag that names the sandbox." },
+                "ephemeral": { "type": "string", "minLength": 1, "description": "A regex for identifiers a worker may delete, matched against the whole identifier (compiled as ^(?:…)$)." },
+                "pool": { "type": "string", "minLength": 1, "description": "A regex for long-lived pool members nobody headless may delete or deploy over, matched against the whole identifier." },
+                "poolReset": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*=\\S+$", "description": "The NAME=value prefix that marks an attended pool reset." },
+                "deployScript": { "type": "string", "pattern": "^[^/\\s]+$", "description": "The deploy script's file name." },
+                "deployVerbs": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^\\S+$" }, "description": "The deploy script's subcommands that deploy or delete." },
+                "poolFlag": { "type": "string", "pattern": "^-\\S*$", "description": "The flag the deploy script takes before an identifier on the pool path." },
+                "idLength": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["max", "keep"],
+                  "properties": { "max": { "type": "integer", "minimum": 2 }, "keep": { "type": "integer", "minimum": 1 } },
+                  "description": "The length the deploy tool cuts a long identifier to, and how much of it survives the cut."
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cross"],
+      "properties": {
+        "cross": {
+          "description": "The models outside the implementing family that give each passed step an advisory second opinion; the key is read from JIG_CROSS_REVIEW_KEY. null (with reasons.review.cross) when the project uses none.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["models"],
+              "properties": {
+                "baseUrl": { "type": "string", "pattern": "^(?:https://[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?|http://(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]{1,5})?)(?:/[A-Za-z0-9._~%!$&'()*+,;=:@/-]*)?$", "description": "An OpenAI-compatible API, the part before /chat/completions: lowercase https with no query, fragment or credentials, or plain http on localhost. Default https://openrouter.ai/api/v1." },
+                "models": { "type": "array", "minItems": 1, "maxItems": 5, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,119}$" }, "description": "The model ids to ask, in parallel." },
+                "timeoutS": { "type": "integer", "minimum": 10, "maximum": 300, "description": "Seconds each model has to answer (Node's fetch gives up at 300). Default 300." },
+                "maxDiffChars": { "type": "integer", "minimum": 1000, "maximum": 2000000, "description": "The characters of diff each model gets: every shown file's header first, the rest shared fairly between the changed files, files that do not fit only named, lockfiles left out. The rest of the prompt is capped on its own. Default 400000." },
+                "privacy": { "enum": ["zdr", "no-training", "provider-default"], "description": "On OpenRouter (any *.openrouter.ai host): providers that collect nothing and keep nothing (zdr, the default), that collect nothing, or any. Not applied elsewhere." }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "reasons": {
+      "type": "object",
+      "description": "Why a nullable adapter (ci.awsRegion, ci.awsEnvironment, report.prTemplate, sync.overlays, board, guard.sandbox, review.cross) is null, keyed by its dotted name.",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    }
+  }
+}

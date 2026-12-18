@@ -496,12 +496,17 @@ Everything below is created in the adopting repository. Run each command from it
 ## Pinned copy
 
 A project's `jig/` is one commit of `marijn111/jig`, recorded in `jig.lock.json` at the repository root: `repo`,
-`ref`, `commit` and `tree`, the hash of the commit's root tree. `jig/bin/vendor.mjs` (`jig-vendor`) keeps the two
+`ref`, `commit` and `tree`, the hash of the tree the copy holds. `jig/bin/vendor.mjs` (`jig-vendor`) keeps the two
 together.
 
 - **Update.** `npm run jig:update -- <ref>` (the first time, with `--repo <url>`; after that the lock's `repo`)
-  fetches the ref and replaces `jig/` in the index and on disk with that commit's root tree, so the copy's tree hash
-  is the commit's byte for byte. It writes the lock, stages the copy and the lock, and, when `jig.config.json`
+  fetches the ref and replaces `jig/` in the index and on disk with that commit's shipped tree: its root tree less the
+  top-level names its `package.json` lists under `vendorExclude`, and always `jig`, `jig.lock.json` and
+  `jig.config.json`, so a copy never holds another copy, lock or config. The lock's `tree` is that shipped tree. A
+  `vendorExclude` that names a core path (`bin`, `hooks`, `commands` and the rest of the plugin), or that would leave
+  the copy without `bin/vendor.mjs`, `bin/sync-jig.mjs`, `bin/guardrail.mjs` or `hooks/hooks.json`, refuses the update
+  before anything changes. A copy at 0.2.x cannot filter: update past it once with the new
+  release's own `vendor.mjs` (clone the release at its tag, then `node <clone>/bin/vendor.mjs update <tag> --root .`). It writes the lock, stages the copy and the lock, and, when `jig.config.json`
   exists, re-renders the project with the new copy's `sync-jig`. It never commits: commit the copy, the lock and the
   re-rendered files together. It refuses to start while `jig/` or `jig.lock.json` has uncommitted changes, or while
   ignored files sit where the new copy would write, and `--root` (the working directory by default) must be the top
@@ -509,12 +514,22 @@ together.
 - **Check.** `node jig/bin/vendor.mjs check`, which `npm run sync:jig:check` runs after the sync check, reads the
   lock at `--root` (the working directory by default, so run it from the top of the work tree) and prints its verdict
   as the last line: `VENDOR_NONE` without a lock (exit 0), `VENDOR_OK` when `HEAD:jig` is the lock's `tree` and
-  neither `jig/` nor the lock has uncommitted changes (exit 0), `VENDOR_DRIFT` otherwise (exit 1, with what to do on
+  neither `jig/` nor the lock has uncommitted changes and the copy holds none of the names its own `package.json`
+  excludes, nor `jig`, `jig.lock.json` or `jig.config.json` (exit 0), `VENDOR_DRIFT` otherwise (exit 1, with what to do on
   stderr), and `VENDOR_ERROR` when it cannot read the lock or the repository (exit 2). It needs no network. Between an
   update and its commit it prints `VENDOR_DRIFT`.
 - **The guardrail.** While the lock exists, the `vendor-write` rule denies a headless worker any write to the lock,
   to `jig` or under `jig/`, and running the update. A change to jig is made in `marijn111/jig`, released, and then
   pulled in by a person with `jig:update`.
+- **jig on jig.** jig's own repository pins its last release the same way: `jig/` is that release, and the work
+  happens at the root. A worker edits `bin/` while the graph that judges it runs the pinned `jig/bin`, and the
+  `vendor-write` rule denies the worker any write to the copy and the lock. From the release after 0.2.0 the rule also
+  denies running the root `bin/vendor.mjs update` there; until jig pins that release, its sessions run the 0.2.0 rule.
+  `vendorExclude` keeps that adoption (`jig/`, the lock, the config, `.jig/`, `.claude/`, `.github/`, `docs/` and
+  `scripts/`) out of every adopter's copy, so jig can never ship a file under those names. After a release, jig runs
+  `npm run jig:update -- <tag>` on itself; in this repository that script runs the root `bin/vendor.mjs`, never older
+  than the release it pulls. Two checks here read the pinned copy, not the plugin under change: `dod-checks`'
+  `validate-shim jig --project .` and the `jig-eval` label's evals. The root plugin is validated by the unit tests.
 - **When.** Update only while no graph run is active: a run's waves pin `jig/bin` from the base branch, and a copy
   that changes under them mixes two versions of jig in one run.
 

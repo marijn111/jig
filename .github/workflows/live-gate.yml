@@ -1,0 +1,471 @@
+# generated from jig/ci/live-gate.yml by sync-jig — do not edit
+name: live-gate
+
+# The live verifier node: `live:` DoD lines are proven by a real deploy + Playwright run on the pull request,
+# not only at the end of a loop. It deploys the PR's code into AWS by design, so it runs only for a PR that
+# carries the `live-gate` label or changes a path matching verify.liveTrigger, and only one PR deploy
+# runs at a time. workflow_dispatch exists because a pull request opened or pushed with GITHUB_TOKEN starts its
+# pull_request run only once someone approves it (a PR the graph opens with an App token starts it unprompted). `decide` reads the PR through the API and runs no repository code, `live` deploys
+# and grades, and `report` holds the write token but runs no repository code at all. `report` publishes the check
+# named `live-gate`, the one to require: it is red whenever a run that needed a deploy did not pass. A run that
+# can never deploy (a label event for another label, or a PR opened with the label, whose labeled event runs the
+# gate) publishes a differently named check, so it cannot replace that result on the same commit, and so does a
+# dispatched run, whose checks land on the dispatching ref's commit rather than the one it deployed; that run sets
+# the `live-gate` commit status instead, on the commit `decide` resolved (a PR's head), whatever became of the deploy.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, labeled]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to deploy and verify (blank with `pr` set = the PR's head)"
+        required: false
+        type: string
+      pr:
+        description: "Pull request number: verify its head and upsert the live-gate comment on it"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# Per pull request, a newer run waits for the running one and replaces any older waiting one. A run that can
+# never deploy gets a group of its own, so it never displaces a waiting run.
+concurrency:
+  group: live-gate-${{ inputs.pr || github.event.pull_request.number || inputs.ref || github.ref }}${{ ((github.event.action == 'labeled' && github.event.label.name != 'live-gate') || (github.event.action == 'opened' && contains(github.event.pull_request.labels.*.name, 'live-gate'))) && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+
+jobs:
+  decide:
+    name: decide
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+      actions: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      pr: ${{ steps.decide.outputs.pr }}
+      checkout: ${{ steps.decide.outputs.checkout }}
+      branch: ${{ steps.decide.outputs.branch }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - name: Decide whether this pull request needs a live run
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          IS_GATE_LABEL: ${{ github.event.label.name == 'live-gate' }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'live-gate') }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          EVENT_BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          SERVER: ${{ github.server_url }}
+          WORKFLOW: '.github/workflows/live-gate.yml'
+          INPUT_PR: ${{ inputs.pr }}
+          INPUT_REF: ${{ inputs.ref }}
+          TRIGGER: '^$'
+        run: |
+          set -euo pipefail
+          pr="${EVENT_PR:-$INPUT_PR}" checkout="" branch="${EVENT_BRANCH:-}" run=false reason=""
+          if [[ -n "$pr" && ! "$pr" =~ ^[0-9]+$ ]]; then
+            echo "::error::pr must be a pull request number, got '$pr'"
+            exit 1
+          fi
+          if [[ -n "$INPUT_REF" && ! "$INPUT_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::ref must be a branch, tag or SHA, got '$INPUT_REF'"
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            run=true reason="dispatched"
+            if [[ -n "$pr" ]]; then
+              gh api "repos/$REPO/pulls/$pr" > "$RUNNER_TEMP/pr.json"
+              head_repo="$(jq -r '.head.repo.full_name // empty' "$RUNNER_TEMP/pr.json")"
+              if [[ "$head_repo" != "$REPO" ]]; then
+                echo "::error::#$pr comes from ${head_repo:-a deleted fork}: the live-gate never runs a fork's code with this repository's credentials"
+                exit 1
+              fi
+              branch="$(jq -r '.head.ref' "$RUNNER_TEMP/pr.json")"
+              checkout="${INPUT_REF:-$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")}"
+            else
+              [[ -n "$INPUT_REF" ]] || { echo "::error::dispatch needs ref or pr"; exit 1; }
+              checkout="$INPUT_REF" branch="$INPUT_REF"
+            fi
+          elif [[ "$ACTION" == "labeled" ]]; then
+            if [[ "$IS_GATE_LABEL" == "true" ]]; then run=true reason="labelled live-gate"; else reason="labelled $LABEL, not live-gate"; fi
+          elif [[ "$HAS_LABEL" == "true" && "$ACTION" == "opened" ]]; then
+            reason="opened with the live-gate label; its labeled event runs the gate"
+          elif [[ "$HAS_LABEL" == "true" ]]; then
+            run=true reason="carries the live-gate label"
+          else
+            [[ -n "$TRIGGER" ]] || { echo "::error::verify.liveTrigger is empty"; exit 1; }
+          fi
+          if [[ "$run" == "false" && -z "$reason" && "${CHANGED_FILES:-0}" -gt 3000 ]]; then
+            run=true reason="changes ${CHANGED_FILES} files, more than the API lists"
+          elif [[ "$run" == "false" && -z "$reason" ]]; then
+            gh api "repos/$REPO/pulls/$pr/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files.txt"
+            code=0
+            changed="$(grep -E -m 1 -e "$TRIGGER" "$RUNNER_TEMP/files.txt")" || code=$?
+            (( code <= 1 )) || { echo "::error::verify.liveTrigger '$TRIGGER' is not a valid extended regex"; exit 1; }
+            if [[ -n "$changed" ]]; then run=true reason="changes $changed"; else reason="changes nothing matching $TRIGGER and has no live-gate label"; fi
+          fi
+          if [[ "$run" == "true" && "$EVENT_NAME" == "pull_request" && "${HEAD_REPO:-}" != "$REPO" ]]; then
+            echo "::error::#$pr comes from ${HEAD_REPO:-a deleted fork}: the live-gate never runs a fork's code with this repository's credentials; push its branch to this repository to verify it"
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$run" == "true" && "$ACTION" != "labeled" && "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ && "${MERGE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            why="" prior=""
+            if gh api "repos/$REPO/commits/$HEAD_SHA/statuses?per_page=100" > "$RUNNER_TEMP/statuses.json"; then
+              prior="$(jq -r --arg pr "$pr" '[.[] | select(.context == "live-gate")][0] // {} | select(.state == "success" and .creator.login == "github-actions[bot]" and (.description == "PASS (dispatched run for #\($pr))" or .description == "PASS(hotswap) (dispatched run for #\($pr))")) | .target_url // empty' "$RUNNER_TEMP/statuses.json")" || prior=""
+            else
+              why="could not read the live-gate statuses of $HEAD_SHA"
+            fi
+            if [[ -n "$prior" ]]; then
+              ran_on=""
+              if [[ ! "$prior" =~ ^"$SERVER/$REPO"/actions/runs/([0-9]+)$ ]]; then
+                why="$prior is not a run of this repository"
+              elif ! gh api "repos/$REPO/actions/runs/${BASH_REMATCH[1]}" > "$RUNNER_TEMP/prior.json"; then
+                why="could not read $prior"
+              else
+                ran_on="$(jq -r --arg wf "$WORKFLOW" 'select(.path == $wf and .event == "workflow_dispatch") | .head_sha // empty' "$RUNNER_TEMP/prior.json")" || ran_on=""
+                [[ "$ran_on" =~ ^[0-9a-f]{40}$ ]] || why="$prior is not a dispatched live-gate run"
+              fi
+              if [[ -z "$why" ]]; then
+                head_tree="$(gh api "repos/$REPO/git/commits/$HEAD_SHA" --jq '.tree.sha')" || head_tree=""
+                merge_tree="$(gh api "repos/$REPO/git/commits/$MERGE_SHA" --jq '.tree.sha')" || merge_tree=""
+                gate_then="$(gh api "repos/$REPO/contents/$WORKFLOW?ref=$ran_on" --jq '.sha')" || gate_then=""
+                gate_now="$(gh api "repos/$REPO/contents/$WORKFLOW?ref=$MERGE_SHA" --jq '.sha')" || gate_now=""
+                if [[ -z "$head_tree" || -z "$merge_tree" || -z "$gate_then" || -z "$gate_now" ]]; then
+                  why="could not read the trees and gate definitions to compare"
+                elif [[ "$head_tree" != "$merge_tree" ]]; then
+                  why="it passed in $prior, but this run's merge commit $MERGE_SHA holds a different tree"
+                elif [[ "$gate_then" != "$gate_now" ]]; then
+                  why="it passed in $prior, but that run used a different $WORKFLOW than this pull request carries"
+                else
+                  run=false reason="already passed in $prior, and this run's merge commit holds the same tree and gate"
+                fi
+              fi
+            fi
+            if [[ "$why" == "could not"* ]]; then
+              echo "::warning::$why, so this run deploys $HEAD_SHA"
+            elif [[ -n "$why" ]]; then
+              echo "::notice::this run deploys $HEAD_SHA: $why"
+            fi
+          fi
+          echo "live-gate: run=$run ($reason)" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "run=$run"
+            echo "pr=$pr"
+            echo "checkout=$checkout"
+            echo "branch=$branch"
+            echo "reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+
+  live:
+    name: live-gate deploy
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # One PR deploy at a time across the repository, and never cancelled: a stack killed mid-create is the one
+    # thing the toolkit cannot clean up. `queue: max` keeps every PR's waiting deploy instead of only the newest.
+    concurrency:
+      group: live-gate
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      identifier: ${{ steps.gate.outputs.identifier }}
+      head_sha: ${{ steps.gate.outputs.head_sha }}
+      code: ${{ steps.gate.outputs.code }}
+      verdict: ${{ steps.gate.outputs.verdict }}
+      line: ${{ steps.gate.outputs.line }}
+      plan: ${{ steps.plan.outputs.plan }}
+      naming: ${{ steps.plan.outcome }}
+      attempt: ${{ github.run_attempt }}
+      dod_verdict: ${{ steps.dod.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.decide.outputs.checkout }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          git checkout -- package-lock.json package.json
+
+      - name: Deploy, verify and tear down
+        id: gate
+        timeout-minutes: 95
+        env:
+          PROFILE: none
+        run: |
+          set -uo pipefail
+          id="ci${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+          echo "identifier=$id" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          code=0
+          bash scripts/self/no-live.sh --identifier "$id" --serve build --profile "$PROFILE" --evidence-dir "$RUNNER_TEMP/live-evidence" > "$RUNNER_TEMP/live-verdict.txt" || code=$?
+          line="$(grep '^LIVE_VERIFY:' "$RUNNER_TEMP/live-verdict.txt" | tail -n 1 || true)"
+          [[ -n "$line" ]] || line="LIVE_VERIFY: UNVERIFIED — the live-gate printed no verdict line (exit $code)"
+          rest="${line#LIVE_VERIFY: }"
+          verdict="${rest%% — *}"
+          {
+            echo "code=$code"
+            echo "verdict=${verdict:-UNVERIFIED}"
+            echo "line=$line"
+          } >> "$GITHUB_OUTPUT"
+          echo "$line"
+
+      - name: Tear down the sandbox (backstop)
+        if: ${{ always() && steps.gate.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          bash scripts/self/no-live.sh --teardown --identifier "ci${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}" \
+            || echo "::warning::the backstop teardown of ci${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT} failed; check for a leaked sandbox"
+
+      - name: Name the plan
+        id: plan
+        if: ${{ !cancelled() && steps.gate.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.decide.outputs.pr }}
+          BRANCH: ${{ needs.decide.outputs.branch }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/pr-body.md"
+          : > "$body"
+          if [[ -n "$PR" ]]; then gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$body"; fi
+          code=0
+          plan="$(node jig/bin/plan-from-pr.mjs --body-file "$body" --branch "$BRANCH")" || code=$?
+          case "$code" in
+            0) echo "::notice::grading the live lines of $plan" ;;
+            3) plan="" ; echo "::notice::this pull request names no plan; no live DoD line is graded" ;;
+            *) exit "$code" ;;
+          esac
+          echo "plan=$plan" >> "$GITHUB_OUTPUT"
+
+      - name: Grade the live DoD lines
+        id: dod
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.plan != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ""
+          AWS_SECRET_ACCESS_KEY: ""
+          AWS_SESSION_TOKEN: ""
+          GH_TOKEN: ""
+          PLAN: ${{ steps.plan.outputs.plan }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/live-dod.md"
+          code=0
+          npm run --silent dod -- "$PLAN" --root "$PWD" --kinds live --format=md --evidence-dir "$RUNNER_TEMP/live-evidence" > "$out" 2> "$RUNNER_TEMP/live-dod.err" || code=$?
+          case "$code" in
+            0) verdict=DOD_GREEN ;;
+            1) verdict=DOD_RED ;;
+            3)
+              lines="$(npm run --silent dod -- "$PLAN" --root "$PWD" --kinds live --format=json 2> /dev/null | jq '.lines | length' 2> /dev/null || true)"
+              if [[ "$lines" == 0 ]]; then
+                verdict=NO_LIVE_LINES
+                echo "**Live DoD lines: none** — \`$PLAN\` has no \`live:\` lines, so the deploy above is the whole live check." > "$out"
+              else
+                verdict=DOD_UNPROVEN
+              fi ;;
+            2)
+              if grep -q 'has no `## Definition of Done` chapter' "$RUNNER_TEMP/live-dod.err"; then
+                verdict=NOT_GRADED
+                echo "**Live DoD lines: not graded** — \`$PLAN\` predates the DoD contract." > "$out"
+              else
+                verdict=DOD_ERROR
+                { echo "**Live DoD lines: DOD_ERROR**"; echo; echo '```text'; cat "$RUNNER_TEMP/live-dod.err"; echo '```'; } > "$out"
+              fi ;;
+            *)
+              verdict=DOD_ERROR
+              { echo "**Live DoD lines: DOD_ERROR**"; echo; echo '```text'; cat "$RUNNER_TEMP/live-dod.err"; echo '```'; } > "$out" ;;
+          esac
+          cat "$out"
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+
+      # HTML reports and logs only. A trace holds the test user's cookies and tokens, so the results-* dirs,
+      # results-*.json and every *.zip (the HTML reporter bundles traces as zips) stay off the artifact.
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: live-gate-evidence
+          include-hidden-files: true
+          path: |
+            .jig/live/evidence/**/report-*/**
+            .jig/live/logs/*.log
+            !.jig/live/evidence/**/*.zip
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: live-gate-report-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/live-dod.md
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+      - name: Judge the verdict
+        if: ${{ !cancelled() && steps.gate.outcome == 'success' }}
+        env:
+          CODE: ${{ steps.gate.outputs.code }}
+          VERDICT: ${{ steps.gate.outputs.verdict }}
+          LINE: ${{ steps.gate.outputs.line }}
+          DOD_VERDICT: ${{ steps.dod.outputs.verdict }}
+        run: |
+          case "$CODE" in
+            0)
+              if [[ "$VERDICT" != "PASS" && "$VERDICT" != "PASS(hotswap)" ]]; then
+                echo "::error::the live-gate exited 0 with verdict $VERDICT, not PASS — ${LINE#LIVE_VERIFY: }"
+                exit 1
+              fi
+              if [[ "$DOD_VERDICT" == "DOD_RED" || "$DOD_VERDICT" == "DOD_ERROR" ]]; then
+                echo "::error::live-gate $VERDICT, but the live DoD lines are $DOD_VERDICT"
+                exit 1
+              fi
+              echo "live-gate $VERDICT" ;;
+            2)
+              if [[ "$VERDICT" != "BLOCKED" ]]; then
+                echo "::error::the live-gate exited 2 with verdict $VERDICT, not BLOCKED — ${LINE#LIVE_VERIFY: }"
+                exit 1
+              fi
+              echo "::warning::live-gate $VERDICT — the branch was NOT live-verified: ${LINE#LIVE_VERIFY: }" ;;
+            *) echo "::error::live-gate $VERDICT — ${LINE#LIVE_VERIFY: }"; exit 1 ;;
+          esac
+
+  report:
+    name: ${{ ((github.event.action == 'labeled' && github.event.label.name != 'live-gate') || (github.event.action == 'opened' && contains(github.event.pull_request.labels.*.name, 'live-gate'))) && 'live-gate (no deploy)' || github.event_name == 'workflow_dispatch' && 'live-gate (dispatch)' || 'live-gate' }}
+    needs: [decide, live]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      statuses: write
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: live-gate-report-${{ needs.live.outputs.attempt || github.run_attempt }}
+          path: ${{ runner.temp }}/parts
+
+      - name: Report
+        id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.decide.outputs.pr || github.event.pull_request.number }}
+          DECIDE: ${{ needs.decide.result }}
+          NO_DEPLOY: ${{ ((github.event.action == 'labeled' && github.event.label.name != 'live-gate') || (github.event.action == 'opened' && contains(github.event.pull_request.labels.*.name, 'live-gate'))) }}
+          RUN: ${{ needs.decide.outputs.run }}
+          REASON: ${{ needs.decide.outputs.reason }}
+          LIVE: ${{ needs.live.result }}
+          IDENTIFIER: ${{ needs.live.outputs.identifier }}
+          HEAD_SHA: ${{ needs.live.outputs.head_sha }}
+          VERDICT: ${{ needs.live.outputs.verdict }}
+          LINE: ${{ needs.live.outputs.line }}
+          PLAN: ${{ needs.live.outputs.plan }}
+          NAMING: ${{ needs.live.outputs.naming }}
+          DOD_VERDICT: ${{ needs.live.outputs.dod_verdict }}
+          PROFILE: none
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/report.md"
+          upsert() {
+            [[ -n "$PR" ]] || return 0
+            if (( $(wc -c < "$report") > 60000 )); then
+              head -c 60000 "$report" > "$report.cut"
+              printf '\n\n… cut at 60000 bytes; the full report is in the run summary.\n' >> "$report.cut"
+              mv "$report.cut" "$report"
+            fi
+            ids="$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and ((.body // "") | startswith("<!-- jig:live -->"))) | .id')"
+            id="${ids%%$'\n'*}"
+            if [[ -n "$id" ]]; then
+              gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$report" > /dev/null
+            else
+              gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$report" > /dev/null
+            fi
+          }
+          if [[ "$DECIDE" != "success" ]]; then
+            {
+              echo "<!-- jig:live -->"
+              echo "### live-gate — [run]($RUN_URL)${PR:+ for #$PR}"
+              echo
+              echo "**Not live-verified.** The decide job ended '$DECIDE', so nothing was deployed. Re-run the workflow, or dispatch it with \`pr\`."
+            } > "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+            [[ "$NO_DEPLOY" == "true" ]] || upsert
+            echo "::error::the decide job ended '$DECIDE'; this pull request was not live-verified"
+            exit 1
+          fi
+          [[ "$RUN" != "false" ]] || exit 0
+          [[ "$RUN" == "true" ]] || { echo "::error::the decide job wrote no decision"; exit 1; }
+          {
+            echo "<!-- jig:live -->"
+            echo "### live-gate — [run]($RUN_URL)${PR:+ for #$PR}${HEAD_SHA:+ at \`${HEAD_SHA:0:12}\`}"
+            echo
+            echo "| Check | Outcome |"
+            echo "| --- | --- |"
+            echo "| Why it ran | ${REASON//|/\\|} |"
+            echo "| Deploy, provision, seed, serve, Playwright, teardown (\`${IDENTIFIER:-not reached}\`, $PROFILE profile) | ${VERDICT:-not reached} (job: $LIVE) |"
+            echo "| Name the plan | ${NAMING:-not reached} |"
+            echo "| Live DoD lines${PLAN:+ (\`$PLAN\`)} | $([[ "$DOD_VERDICT" == NO_LIVE_LINES ]] && echo "none: the plan has no live lines" || echo "${DOD_VERDICT:-not graded}") |"
+            echo
+            if [[ -n "$LINE" ]]; then echo '```text'; printf '%s\n' "$LINE"; echo '```'; echo; fi
+            case "$VERDICT" in
+              PASS | 'PASS(hotswap)') echo "Evidence (HTML reports and logs) is in the run's \`live-gate-evidence\` artifact." ;;
+              *) echo "**Not live-verified.** Run \`/anvil\` Tier 4 on this branch, or deploy it to a sandbox, before merge." ;;
+            esac
+            if [[ -s "$RUNNER_TEMP/parts/live-dod.md" ]]; then echo; cat "$RUNNER_TEMP/parts/live-dod.md"; fi
+          } > "$report"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          upsert
+          if [[ "$LIVE" != "success" ]]; then
+            echo "::error::the live-gate job ended '$LIVE' with verdict ${VERDICT:-none}"
+            exit 1
+          fi
+          case "$VERDICT" in
+            PASS | 'PASS(hotswap)' | BLOCKED) ;;
+            *) echo "::error::the live-gate job succeeded with verdict ${VERDICT:-none}"; exit 1 ;;
+          esac
+
+      - name: Publish the live-gate status on the deployed commit
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.decide.result == 'success' && needs.decide.outputs.run == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CHECKOUT: ${{ needs.decide.outputs.checkout }}
+          STATE: ${{ steps.report.outcome == 'success' && 'success' || 'failure' }}
+          VERDICT: ${{ needs.live.outputs.verdict }}
+          PR: ${{ needs.decide.outputs.pr }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$CHECKOUT" =~ ^[0-9a-f]{40}$ ]] || { echo "::notice::the run deployed '$CHECKOUT', not a commit SHA, so no live-gate status is set"; exit 0; }
+          gh api -X POST "repos/$REPO/statuses/$CHECKOUT" -f state="$STATE" -f context=live-gate \
+            -f description="${VERDICT:-not reached} (dispatched run${PR:+ for #$PR})" -f target_url="$RUN_URL" >/dev/null

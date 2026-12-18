@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "session": "sess-1",
+  "model": "claude-opus-5-5",
+  "turn_count": 40,
+  "final_prompt": 120000,
+  "peak_prompt": 300000,
+  "turns": [],
+  "compactions": [
+    {
+      "trigger": "auto",
+      "preTokens": 160000,
+      "postTokens": 9000
+    },
+    {
+      "trigger": "auto",
+      "preTokens": 160000,
+      "postTokens": 9000
+    }
+  ],
+  "tools": {
+    "calls": {},
+    "largest_results": []
+  },
+  "skipped_lines": 0
+}

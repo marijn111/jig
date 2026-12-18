@@ -1,0 +1,13 @@
+{
+  "name": "jig-test-host",
+  "private": true,
+  "scripts": {
+    "build": "node -e 0",
+    "test:run": "vitest run",
+    "sync:jig": "node jig/bin/sync-jig.mjs",
+    "sync:jig:check": "node jig/bin/sync-jig.mjs --check",
+    "jig:validate": "node jig/bin/validate-shim.mjs jig --project .",
+    "jig:eval": "node jig/bin/eval-run.mjs",
+    "dod": "node jig/bin/dod-run.mjs"
+  }
+}

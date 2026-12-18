@@ -1,0 +1,12 @@
+{
+  "session_id": "session-a",
+  "transcript_path": "$ROOT/transcript.jsonl",
+  "cwd": "$ROOT",
+  "permission_mode": "bypassPermissions",
+  "hook_event_name": "SubagentStop",
+  "stop_hook_active": false,
+  "agent_id": "agent-7f3a",
+  "agent_transcript_path": "$ROOT/agent-transcript.jsonl",
+  "agent_type": "code-review",
+  "last_assistant_message": "## Findings\n\n- **Severity**: 🟡 should-fix\n- **Location**: jig/bin/x.mjs:12\n- **What**: the timeout is not cleared\n\nVERDICT: CHANGES REQUESTED (0 blockers, 1 should-fix)\n\n```json\n{\n  \"verdict\": \"CHANGES_REQUESTED\",\n  \"blockers\": [],\n  \"should_fix\": [\"jig/bin/x.mjs:12 — the timeout is not cleared\"],\n  \"evidence\": [\"npx vitest run jig/__tests__/x.test.ts → exit 0\"]\n}\n```"
+}

@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+- **A copy of jig never holds jig's own adoption of itself.** `vendor.mjs update` now writes the commit's shipped tree:
+  its root tree less the top-level names its `package.json` lists under `vendorExclude`, and always `jig`,
+  `jig.lock.json` and `jig.config.json`. The lock's `tree` is that shipped tree. A `vendorExclude` that is not a list of
+  top-level names, that names a core path (`bin`, `hooks`, `commands`, `agents`, `skills`, `ci`, `driver`, `cloud`,
+  `live`, `routines`, `.claude-plugin`, `package.json`, `versions.json`, `config.schema.json`), or that would leave
+  the copy without `bin/vendor.mjs`, `bin/sync-jig.mjs`, `bin/guardrail.mjs` or `hooks/hooks.json`, refuses the
+  update before anything changes. Those four paths are now part of jig's contract with its copies: a release that
+  moves one is refused by every updater from this one on. `check` now also prints `VENDOR_DRIFT` when the copy holds `jig`,
+  `jig.lock.json`, `jig.config.json` or a name its own `package.json` excludes. The tree listing round-trips byte for
+  byte, so a top-level name that is not UTF-8 keeps its bytes. The tests' copy filter (`pluginFile`) leaves the same
+  names out. jig now never ships `.claude/`, `.github/`, `.jig/`, `docs/` or `scripts/`: a project's next update
+  removes `jig/.github/workflows/test.yml`, which 0.2.0 shipped. **Migration:** a copy at 0.2.x cannot filter, so
+  update past it once with the new release's own `vendor.mjs`: clone the release at its tag, run
+  `node <clone>/bin/vendor.mjs update <tag> --root .` from the project root, commit, and use `npm run jig:update` from
+  then on. An update made with the 0.2.x copy puts this repository's `jig/`, lock, config, `.claude/`, `.github/`,
+  `.jig/`, `docs/` and `scripts/` inside the project's `jig/`, and `check` then prints `VENDOR_DRIFT`; commit it and run
+  `npm run jig:update -- <tag>` once more, which the new copy's `vendor.mjs` runs and cleans up.
+- **The guardrail knows jig's own updater.** In jig's own repository (its `package.json` is named `jig` and it holds
+  `bin/vendor.mjs`), the `vendor-write` rule also denies the root `bin/vendor.mjs update`, written as a path that
+  resolves to it or as a word built by a variable or a command substitution that ends in `bin/vendor.mjs`. Detection
+  stays syntactic, as for the other forms: a path built another way, or a clone of jig elsewhere, gets past it.
+  **Migration:** none.
+- **jig adopts itself.** The repository pins jig 0.2.0 at `jig/` with `jig.lock.json` and a `jig.config.json` (base
+  branch `main`, no AWS role, no live tier, no board), renders its commands, agents, skills, hooks and workflows from
+  that copy, and keeps plans in `docs/plans/`. Its own tests and type check leave `jig/` out, and its `jig:update`
+  script runs the root `bin/vendor.mjs`, so its own first update past 0.2.0 needs no extra step. The first plan is a
+  one-step smoke run, `docs/plans/smoke.md`. **Migration:** none for a project that adopts jig.
+
 ## 0.2.0 (2026-12-05)
 
 - **A project can pin its copy of jig, move it to a release and prove it has not drifted.** A new bin,

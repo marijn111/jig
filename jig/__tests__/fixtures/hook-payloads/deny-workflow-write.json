@@ -1,0 +1,135 @@
+[
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cp scripts/ci/anvil-cloud-loop.yml .github/workflows/anvil-cloud-loop.yml",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git mv scripts/ci/dod-checks.yml .github/workflows/",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo \"# x\" >> .github/workflows/anvil-cloud-loop.yml",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "sed -i 's/latest/2.1.293/' .github/workflows/anvil-cloud-loop.yml",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "rm -rf .github",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cat <<EOF > .github/workflows/new.yml\nname: x\nEOF",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "$ROOT/.github/workflows/live-gate.yml",
+      "content": "name: live-gate\n"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "$ROOT/.github/workflows/anvil-cloud-loop.yml",
+      "old_string": "a",
+      "new_string": "b"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cd .github/workflows && echo x > ci.yml",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo x > .github/work*/ci.yml",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo \"$(echo x > .github/workflows/a.yml)\"",
+      "description": "fixture"
+    }
+  }
+]

@@ -1,0 +1,28 @@
+[
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "$ROOT/docs/plans/fixture.md",
+      "old_string": "- **(→ Step 3)** nothing yet.",
+      "new_string": "- **(→ Step 3)** nothing yet.\n- **(→ Step 3)** a new residual."
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "$ROOT/docs/plans/fixture.md",
+      "old_string": "- **Chosen**: A.",
+      "new_string": "- **Chosen**: A.\n\n### Decision (Step 2) — a new decision\n- **Chosen**: B."
+    }
+  }
+]

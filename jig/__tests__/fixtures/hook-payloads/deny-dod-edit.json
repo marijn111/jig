@@ -1,0 +1,49 @@
+[
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "$ROOT/docs/plans/fixture.md",
+      "old_string": "- [ ] value: `node tool/cli.mjs --format=verdict` ⇒ `TOOL_OK` — the tool runs · step 1\n",
+      "new_string": ""
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "$ROOT/docs/plans/fixture.md",
+      "old_string": "⇒ `TOOL_OK`",
+      "new_string": "⇒ `TOOL_MAYBE`"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "MultiEdit",
+    "tool_input": {
+      "file_path": "$ROOT/docs/plans/fixture.md",
+      "edits": [
+        {
+          "old_string": "### Step 2 — Parser",
+          "new_string": "### Step 2 — Parser ✅ DONE (2026-10-08)"
+        },
+        {
+          "old_string": "## Definition of Done",
+          "new_string": "## Definition of Done (relaxed)"
+        }
+      ]
+    }
+  }
+]

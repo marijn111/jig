@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "session": "sess-3b",
+  "model": "claude-opus-5-5",
+  "turn_count": 12,
+  "final_prompt": 70000,
+  "peak_prompt": 80000,
+  "turns": [],
+  "compactions": [],
+  "tools": {
+    "calls": {},
+    "largest_results": []
+  },
+  "skipped_lines": 0
+}

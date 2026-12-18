@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "plan": "docs/plans/demo.md",
+  "step": 1,
+  "agent": "code-review",
+  "agentType": "code-review",
+  "model": "claude-haiku-4-5",
+  "agentId": "a3",
+  "session": "sess-1",
+  "startedAt": "2026-10-10T10:10:00Z",
+  "at": "2026-10-10T10:15:00Z",
+  "head": "0000000000000000000000000000000000000000",
+  "tree": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "verdict": "PASS",
+  "blockers": [],
+  "should_fix": [],
+  "evidence": []
+}

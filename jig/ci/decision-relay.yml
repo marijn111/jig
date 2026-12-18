@@ -1,0 +1,182 @@
+name: decision-relay
+
+# The resume edge of the graph. A `/decide <step> <option> [note]` comment from an owner, member or collaborator
+# with write access, posted from their own account and not through a GitHub App, on the issue a blocked report was posted on, is recorded in the plan on anvil/<slug> by decide.mjs (the default
+# branch's jig/bin, which is where this workflow runs from). Then either the next open question is posted, or
+# anvil-graph.yml is dispatched again from the decided step's wave. The plan, branch and dispatch inputs come from
+# the newest blocked report github-actions[bot] posted on the issue, never from the comment. Pushes made with
+# GITHUB_TOKEN start no workflow, so the dispatch is explicit.
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+  actions: write
+
+jobs:
+  relay:
+    name: relay
+    if: ${{ startsWith(github.event.comment.body, '/decide') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: decision-relay-${{ github.event.issue.number }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+      issues: write
+      actions: write
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "{{config.ci.nodeVersion}}"
+
+      - name: Pin jig/bin
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pin"
+          git archive "$GITHUB_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
+          [[ -f "$RUNNER_TEMP/pin/jig/bin/decide.mjs" ]] || { echo "::error::the default branch carries no jig/bin/decide.mjs"; exit 1; }
+
+      - name: Find the blocked report this answers
+        id: blocked
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          ACTOR: ${{ github.event.comment.user.login }}
+          COMMENT_AT: ${{ github.event.comment.created_at }}
+          VIA_APP_ID: ${{ github.event.comment.performed_via_github_app.id }}
+          VIA_APP: ${{ github.event.comment.performed_via_github_app.name }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${VIA_APP_ID:-}" ]]; then
+            gh issue comment "$ISSUE" --body "Not recorded: this \`/decide\` was posted through the ${VIA_APP:-a GitHub} app, and a cloud worker posts through one too. Answer from your own account on GitHub." >/dev/null
+            exit 1
+          fi
+          permission="$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '.permission' || true)"
+          case "$permission" in
+            admin | maintain | write) ;;
+            *) gh issue comment "$ISSUE" --body "Not recorded: \`/decide\` takes write access to this repository, and @$ACTOR has '${permission:-none}'." >/dev/null
+               exit 1 ;;
+          esac
+          newest="$(gh api "repos/$REPO/issues/$ISSUE/comments" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and ((.body // "") | startswith("<!-- jig:blocked "))) | "\(.created_at) \(.body | split("\n")[0])"' | tail -n 1)"
+          asked_at="${newest%% *}" marker="${newest#* }"
+          if [[ "$marker" != "<!-- jig:blocked "*" -->" ]]; then
+            gh issue comment "$ISSUE" --body "Not recorded: this issue carries no blocked report from a graph run, so there is nothing for \`/decide\` to answer." >/dev/null
+            exit 1
+          fi
+          if [[ "$COMMENT_AT" < "$asked_at" ]]; then
+            gh issue comment "$ISSUE" --body "Not recorded: that answer was written before the question now open (asked $asked_at). Read it and answer again." >/dev/null
+            exit 1
+          fi
+          fields="${marker#<!-- jig:blocked }"
+          read -ra parts <<< "${fields% -->}"
+          plan="" branch="" base="" workers="actions" max_parallel="2"
+          for kv in "${parts[@]}"; do
+            value="${kv#*=}"
+            [[ "$value" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::the blocked report's ${kv%%=*} is not a plain path or name"; exit 1; }
+            case "${kv%%=*}" in
+              plan) plan="$value" ;;
+              branch) branch="$value" ;;
+              base) base="$value" ;;
+              workers) workers="$value" ;;
+              max_parallel) max_parallel="$value" ;;
+            esac
+          done
+          slug="$(basename "$plan")"
+          [[ "$plan" =~ \.[mM][dD]$ && "$plan" != *..* && "$branch" == "anvil/${slug%.[mM][dD]}" && -n "$base" && "$max_parallel" =~ ^[1-9][0-9]*$ ]] \
+            || { echo "::error::the blocked report names plan '$plan', branch '$branch', base '$base', max_parallel '$max_parallel'"; exit 1; }
+          {
+            echo "plan=$plan"
+            echo "branch=$branch"
+            echo "base=$base"
+            echo "workers=$workers"
+            echo "max_parallel=$max_parallel"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Record the decision on the integration branch
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          BODY: ${{ github.event.comment.body }}
+          ACTOR: ${{ github.event.comment.user.login }}
+          PLAN: ${{ steps.blocked.outputs.plan }}
+          BRANCH: ${{ steps.blocked.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "anvil-loop[bot]"
+          git config user.email "anvil-loop@users.noreply.github.com"
+          git fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+          git -c core.hooksPath=/dev/null checkout -q -B "$BRANCH" "refs/remotes/origin/$BRANCH"
+          printf '%s\n' "$BODY" > "$RUNNER_TEMP/comment.txt"
+          rc=0
+          node "$RUNNER_TEMP/pin/jig/bin/decide.mjs" --plan "$PLAN" --comment "$RUNNER_TEMP/comment.txt" --by "$ACTOR" > "$RUNNER_TEMP/decided.json" || rc=$?
+          if (( rc != 0 )); then
+            reason="$(jq -r '.reason // empty' "$RUNNER_TEMP/decided.json" 2>/dev/null || true)"
+            gh issue comment "$ISSUE" --body "Not recorded: ${reason:-decide.mjs failed (exit $rc)}." >/dev/null
+            exit 1
+          fi
+          step="$(jq -r '.step' "$RUNNER_TEMP/decided.json")"
+          option="$(jq -r '.option' "$RUNNER_TEMP/decided.json")"
+          git add -- "$PLAN"
+          slug="$(basename "$PLAN")"
+          git -c core.hooksPath=/dev/null commit -q -m "decide(${slug%.[mM][dD]}): Step $step, option $option"
+          git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH" || {
+            gh issue comment "$ISSUE" --body "Not recorded: the answer could not be pushed to \`$BRANCH\` (it moved, or the push was refused). Reply again." >/dev/null
+            exit 1
+          }
+          {
+            echo "step=$step"
+            echo "wave=$(jq -r '.wave // empty' "$RUNNER_TEMP/decided.json")"
+            echo "remaining=$(jq -r '.remaining' "$RUNNER_TEMP/decided.json")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Ask the next question, or dispatch the run again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+          PLAN: ${{ steps.blocked.outputs.plan }}
+          BASE: ${{ steps.blocked.outputs.base }}
+          WORKERS: ${{ steps.blocked.outputs.workers }}
+          MAX_PARALLEL: ${{ steps.blocked.outputs.max_parallel }}
+          STEP: ${{ steps.decide.outputs.step }}
+          WAVE: ${{ steps.decide.outputs.wave }}
+          REMAINING: ${{ steps.decide.outputs.remaining }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          recorded="$(jq -r '.confirmation // empty' "$RUNNER_TEMP/decided.json" 2>/dev/null || true)"
+          [[ -n "$recorded" ]] || recorded="Recorded for Step $STEP."
+          if [[ "$REMAINING" != 0 ]]; then
+            node "$RUNNER_TEMP/pin/jig/bin/report.mjs" --plan "$PLAN" --blocked --base "$BASE" --workers "$WORKERS" \
+              --max-parallel "$MAX_PARALLEL" --run-url "$RUN_URL" --out "$RUNNER_TEMP/body.md" --format=verdict || {
+              gh issue comment "$ISSUE" --body "Recorded for Step $STEP, but the next open question could not be rendered ([relay run]($RUN_URL)); it is in the plan's Escalations chapter." >/dev/null
+              exit 1
+            }
+            { head -n 1 "$RUNNER_TEMP/body.md"; printf '%s\n\n' "$recorded"; tail -n +2 "$RUNNER_TEMP/body.md"; } > "$RUNNER_TEMP/asked.md"
+            mv "$RUNNER_TEMP/asked.md" "$RUNNER_TEMP/body.md"
+            gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/body.md" >/dev/null
+            exit 0
+          fi
+          if [[ ! "$WAVE" =~ ^[1-9][0-9]*$ ]]; then
+            gh issue comment "$ISSUE" --body "Recorded for Step $STEP, but the plan's waves could not be computed, so the run was not dispatched again. Dispatch anvil-graph.yml by hand." >/dev/null
+            exit 1
+          fi
+          gh workflow run anvil-graph.yml -f plan="$PLAN" -f base="$BASE" -f wave="$WAVE" -f workers="$WORKERS" -f max_parallel="$MAX_PARALLEL" || {
+            gh issue comment "$ISSUE" --body "Recorded for Step $STEP, but dispatching wave $WAVE failed ([relay run]($RUN_URL)). Dispatch anvil-graph.yml by hand with plan \`$PLAN\` and wave $WAVE." >/dev/null
+            exit 1
+          }
+          gh issue edit "$ISSUE" --remove-label needs-decision >/dev/null || true
+          gh issue comment "$ISSUE" --body "$recorded Wave $WAVE of \`$PLAN\` is dispatched again ([relay run]($RUN_URL))." >/dev/null

@@ -15,5 +15,5 @@
     }
   },
   "include": ["__tests__"],
-  "exclude": ["__tests__/host"]
+  "exclude": ["__tests__/host", "jig"]
 }

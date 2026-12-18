@@ -6,8 +6,24 @@
   "type": "module",
   "scripts": {
     "test": "vitest run --config vitest.config.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "sync:jig": "node jig/bin/sync-jig.mjs",
+    "sync:jig:check": "node jig/bin/sync-jig.mjs --check && node jig/bin/vendor.mjs check",
+    "dod": "node jig/bin/dod-run.mjs",
+    "jig:validate": "node jig/bin/validate-shim.mjs jig --project .",
+    "jig:update": "node bin/vendor.mjs update"
   },
+  "vendorExclude": [
+    "jig",
+    "jig.lock.json",
+    "jig.config.json",
+    ".jig",
+    ".claude",
+    ".github",
+    ".anvil-runs",
+    "docs",
+    "scripts"
+  ],
   "bin": {
     "jig-config-check": "bin/config-check.mjs",
     "jig-cross-review": "bin/cross-review.mjs",

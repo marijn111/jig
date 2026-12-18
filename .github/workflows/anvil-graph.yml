@@ -1,0 +1,923 @@
+# generated from jig/ci/anvil-graph.yml by sync-jig — do not edit
+name: anvil-graph
+
+# Runs a plan as a graph: one wave of independent steps per run. `plan` computes the wave from the plan's
+# `Depends on` fields (jig/bin/graph.mjs), `steps` fans its unfinished steps out as parallel workers
+# (anvil-step.yml, one branch anvil/<slug>-s<N> each, throttled by max_parallel), or with workers=cloud `cloud`
+# fires one routine session per step (jig/bin/dispatch-cloud.mjs: the session pushes its own branch and posts a
+# signed status on the plan's tracking issue, which the job waits for and turns into the step's record; the job
+# holds a write token for the throwaway branch that hands the prepared outputs over, and runs only the pinned
+# jig/bin), and `integrate` merges the
+# workers that finished into anvil/<slug> in step order, folds their fragments and stamps their headings.
+# The jobs are split by trust: `prepare` assumes the AWS role but runs only the base branch's code (the
+# workers and grade take its artifact instead of the role); `integrate` runs no code from the merged tree,
+# only the base's jig/bin, and bundles the result; `grade` runs the merged code (npm ci, the DoD lines) with
+# a read-only token and reports only a grade; `design-capture` (only with design.capture set) runs it too,
+# read-only, to screenshot the design rounds that wait on a pick, and `report` takes those images only through
+# the pinned design-round.mjs accept; `publish` holds the write token and runs only the base's
+# jig/bin: it commits an escalation for each red line the grade reports, then pushes integrate's head.
+# Pushes made with GITHUB_TOKEN start no workflow, so publish dispatches dod-checks for the branch and, when
+# the wave integrated and graded clean and waves remain, this workflow again for the next wave.
+# A resume is a dispatch with `wave` set, which continues anvil/<slug>. After the last wave, or when a wave stops,
+# `report` either opens the pull request (its body is report.mjs's DoD table, verdicts, decisions and attended
+# checklist) and dispatches dod-checks and, when needed, live-gate for it, or posts one closed question on the
+# plan's tracking issue with the `needs-decision` label; decision-relay.yml resumes the run from a `/decide` answer.
+# With an App token (vars.JIG_APP_CLIENT_ID), publish and report push and open the PR as the App, so a PR it
+# opens on a ci.prBranches base runs its own dod-checks, and its own live-gate for a path match, unprompted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        description: "Plan doc path (e.g. docs/plans/<slug>.md)"
+        required: true
+        type: string
+      base:
+        description: "The branch the run's PR targets; wave 1 starts from it when anvil/<slug> does not exist"
+        required: true
+        default: main
+        type: string
+      wave:
+        description: "The wave to run (1 = the steps with no dependencies). A resume names the first unfinished wave."
+        required: true
+        default: "1"
+        type: string
+      workers:
+        description: "Where the step workers run: actions (an anvil-step job each) or cloud (a routine-fired cloud session each)"
+        required: true
+        default: actions
+        type: choice
+        options: [actions, cloud]
+      max_parallel:
+        description: "Step workers run at once (two concurrent sessions on one subscription already hit its limits)"
+        required: true
+        default: "2"
+        type: string
+      prior_runs:
+        description: "Run ids of this plan's earlier waves, comma-separated; each wave passes them on, so the final report covers every wave"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: jig-graph-${{ inputs.plan }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.wave.outputs.matrix }}
+      count: ${{ steps.wave.outputs.count }}
+      steps: ${{ steps.wave.outputs.steps }}
+      waves: ${{ steps.wave.outputs.waves }}
+      branch: ${{ steps.wave.outputs.branch }}
+      start_ref: ${{ steps.wave.outputs.start_ref }}
+      jig_sha: ${{ steps.wave.outputs.jig_sha }}
+    steps:
+      - name: Checkout the base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Compute the wave
+        id: wave
+        env:
+          PLAN: ${{ inputs.plan }}
+          WAVE: ${{ inputs.wave }}
+          BASE: ${{ inputs.base }}
+          MAX_PARALLEL: ${{ inputs.max_parallel }}
+        run: |
+          set -euo pipefail
+          [[ "$WAVE" =~ ^[1-9][0-9]*$ ]] || { echo "::error::wave must be a positive integer, got '$WAVE'"; exit 1; }
+          [[ "$MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]] || { echo "::error::max_parallel must be a positive integer, got '$MAX_PARALLEL'"; exit 1; }
+          [[ -f jig/bin/graph.mjs ]] || { echo "::error::$BASE carries no jig/bin/graph.mjs"; exit 1; }
+          slug="$(basename "$PLAN")"
+          branch="anvil/${slug%.[mM][dD]}"
+          rc=0
+          git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null || rc=$?
+          case "$rc" in
+            0) git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+               start="$(git rev-parse "refs/remotes/origin/$branch")"
+               git checkout -q "$start" -- "$PLAN" ;;
+            2) [[ "$WAVE" == 1 ]] || { echo "::error::wave $WAVE continues $branch, which origin does not have (wave 1 creates it)"; exit 1; }
+               start="$(git rev-parse HEAD)" ;;
+            *) echo "::error::cannot ask origin whether $branch exists (git ls-remote exit $rc)"; exit 1 ;;
+          esac
+          jig="$(git rev-parse -q --verify "refs/remotes/origin/main^{commit}" || true)"
+          [[ -n "$jig" ]] && git cat-file -e "$jig:jig/bin/integrate.mjs" 2>/dev/null \
+            || { echo "::error::origin/main carries no jig/bin/integrate.mjs; the graph runs only once the base carries the jig core"; exit 1; }
+          node jig/bin/graph.mjs "$PLAN" --format=json > "$RUNNER_TEMP/graph.json"
+          node jig/bin/graph.mjs "$PLAN" --wave "$WAVE" --format=matrix > "$RUNNER_TEMP/matrix.json"
+          {
+            echo "matrix=$(jq -c . "$RUNNER_TEMP/matrix.json")"
+            echo "count=$(jq '.include | length' "$RUNNER_TEMP/matrix.json")"
+            echo "steps=$(jq -r '[.include[].step] | map(tostring) | join(",")' "$RUNNER_TEMP/matrix.json")"
+            echo "waves=$(jq '.waves | length' "$RUNNER_TEMP/graph.json")"
+            echo "branch=$branch"
+            echo "start_ref=$start"
+            echo "jig_sha=$jig"
+          } >> "$GITHUB_OUTPUT"
+          echo "Wave $WAVE of $(jq '.waves | length' "$RUNNER_TEMP/graph.json"): $(jq -c . "$RUNNER_TEMP/matrix.json") from $start"
+
+  steps:
+    name: step ${{ matrix.step }}
+    needs: [plan, prepare]
+    if: ${{ inputs.workers == 'actions' && needs.plan.outputs.count != '0' }}
+    permissions:
+      contents: write
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+    uses: ./.github/workflows/anvil-step.yml
+    with:
+      plan: ${{ inputs.plan }}
+      step: ${{ matrix.step }}
+      base: ${{ inputs.base }}
+      branch: ${{ matrix.branch }}
+      start_ref: ${{ needs.plan.outputs.start_ref }}
+      prepared: graph-prepared-${{ inputs.wave }}
+      jig_sha: ${{ needs.plan.outputs.jig_sha }}
+    secrets: inherit
+
+  cloud:
+    name: step ${{ matrix.step }} / cloud
+    needs: [plan, prepare]
+    if: ${{ inputs.workers == 'cloud' && needs.plan.outputs.count != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: write
+      issues: read
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+    steps:
+      - name: Checkout the wave's start
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.start_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pin jig/bin
+        id: pin
+        env:
+          JIG_SHA: ${{ needs.plan.outputs.jig_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pin"
+          git archive "$JIG_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
+          [[ -f "$RUNNER_TEMP/pin/jig/bin/dispatch-cloud.mjs" ]] \
+            || { echo "::error::origin/main carries no jig/bin/dispatch-cloud.mjs; dispatch with workers=actions"; exit 1; }
+
+      - name: Download the prepared checkout
+        uses: actions/download-artifact@v4
+        with:
+          name: graph-prepared-${{ inputs.wave }}
+          path: ${{ runner.temp }}/prepared
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Fire the routine and wait for the step's status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JIG_ROUTINE_FIRE_URL: ${{ secrets.JIG_ROUTINE_FIRE_URL }}
+          JIG_ROUTINE_TOKEN: ${{ secrets.JIG_ROUTINE_TOKEN }}
+          REPO: ${{ github.repository }}
+          PLAN: ${{ inputs.plan }}
+          STEP: ${{ matrix.step }}
+          BRANCH: ${{ matrix.branch }}
+          BASE: ${{ inputs.base }}
+          START: ${{ needs.plan.outputs.start_ref }}
+          JIG_SHA: ${{ needs.plan.outputs.jig_sha }}
+        run: |
+          node "$RUNNER_TEMP/pin/jig/bin/dispatch-cloud.mjs" fire --plan "$PLAN" --step "$STEP" --branch "$BRANCH" --base "$BASE" \
+            --start-ref "$START" --jig-sha "$JIG_SHA" --repo "$REPO" --prepared "$RUNNER_TEMP/prepared/jig-prepared.txt" --deadline 340
+
+      - name: Delete the hand-over branch (after a cancel or a timeout too)
+        if: ${{ always() && steps.pin.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ inputs.plan }}
+          STEP: ${{ matrix.step }}
+        run: node "$RUNNER_TEMP/pin/jig/bin/dispatch-cloud.mjs" cleanup --plan "$PLAN" --step "$STEP"
+
+      - name: Upload the step's records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anvil-step-${{ matrix.step }}
+          include-hidden-files: true
+          path: .anvil-runs/**
+          if-no-files-found: ignore
+          overwrite: true
+
+  prepare:
+    name: prepare
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: |
+          npm ci --no-audit --no-fund
+
+      - name: Prepare the checkout
+        run: |
+          bash scripts/self/prepare.sh jig-prepared.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graph-prepared-${{ inputs.wave }}
+          path: jig-prepared.txt
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  integrate:
+    name: integrate
+    needs: [plan, steps, cloud, prepare]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verdict: ${{ steps.integrate.outputs.verdict }}
+      head: ${{ steps.integrate.outputs.head }}
+    steps:
+      - name: Checkout the wave's start (every branch, so the workers' branches are local)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.start_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the step jobs' results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKERS: ${{ inputs.workers }}
+          STEPS: ${{ needs.plan.outputs.steps }}
+          STEPS_RESULT: ${{ needs.steps.result }}
+          CLOUD_RESULT: ${{ needs.cloud.result }}
+        run: |
+          set -euo pipefail
+          case "${WORKERS:-}:${STEPS_RESULT:-}:${CLOUD_RESULT:-}" in
+            actions:success:*|cloud:*:success) whole=true ;;
+            *) whole=false ;;
+          esac
+          if [[ "$whole" == true && "${STEPS:-}" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+            jq -n --arg steps "$STEPS" '$steps | split(",") | map({(.): "success"}) | add' > "$RUNNER_TEMP/results.json"
+            echo "every step job of this wave succeeded (the needs result); the jobs API is not read"
+            cat "$RUNNER_TEMP/results.json"
+            exit 0
+          fi
+          reads=60
+          for attempt in $(seq 1 "$reads"); do
+            if gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+              --jq '.jobs[] | select(.name | test("^step [0-9]+ / (worker|push|cloud)$")) | [(.name | capture("^step (?<n>[0-9]+) / (?<job>[a-z]+)$") | .n, .job), (.conclusion // "none")] | @tsv' \
+              > "$RUNNER_TEMP/step-jobs.next"; then
+              mv "$RUNNER_TEMP/step-jobs.next" "$RUNNER_TEMP/step-jobs.tsv"
+              awk -F'\t' '$3 == "none" { found = 1 } END { exit !found }' "$RUNNER_TEMP/step-jobs.tsv" || break
+              status="a finished step job has no conclusion yet"
+            else
+              status="reading the step jobs failed"
+            fi
+            if (( attempt == reads )); then
+              [[ -f "$RUNNER_TEMP/step-jobs.tsv" ]] || { echo "::error::$status on every one of $reads reads"; exit 1; }
+              echo "::warning::$status after $reads reads (10 min); a job without a conclusion is recorded as none"
+              break
+            fi
+            echo "$status (read $attempt of $reads); reading the jobs again in 10 s"
+            sleep 10
+          done
+          cat "$RUNNER_TEMP/step-jobs.tsv" \
+            | jq -Rn 'def whole: (map(.job) | sort) as $j | $j == ["push", "worker"] or $j == ["cloud"];
+                [inputs | split("\t") | {n: .[0], job: .[1], c: .[2]}] | group_by(.n)
+                | map({(.[0].n): (if whole and all(.c == "success") then "success"
+                                  else ([.[] | select(.c != "success") | "\(.job): \(.c)"] + (if whole then [] else ["no worker and push pair, nor one cloud job"] end) | join(", ")) end)})
+                | add // {}' > "$RUNNER_TEMP/results.json"
+          cat "$RUNNER_TEMP/results.json"
+
+      - name: Download the step workers' records
+        if: ${{ needs.plan.outputs.count != '0' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: anvil-step-*
+          path: ${{ runner.temp }}/records
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Pin jig/bin
+        env:
+          JIG_SHA: ${{ needs.plan.outputs.jig_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pin"
+          git archive "$JIG_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
+
+      - name: Integrate (merge, guard, fold, stamp; runs no code from the merged tree)
+        id: integrate
+        env:
+          PLAN: ${{ inputs.plan }}
+          WAVE: ${{ inputs.wave }}
+          BASE: ${{ inputs.base }}
+          STEPS: ${{ needs.plan.outputs.steps }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          START: ${{ needs.plan.outputs.start_ref }}
+        run: |
+          set -uo pipefail
+          git config user.name "anvil-loop[bot]"
+          git config user.email "anvil-loop@users.noreply.github.com"
+          git checkout -q -B "$BRANCH"
+          mkdir -p "$RUNNER_TEMP/integrated"
+          rc=0
+          node "$RUNNER_TEMP/pin/jig/bin/integrate.mjs" --plan "$PLAN" --steps "$STEPS" --wave "$WAVE" --branch "$BRANCH" \
+            --merge-base "$BASE" --no-fetch --no-grade \
+            --results "$RUNNER_TEMP/results.json" --records "$RUNNER_TEMP/records" --format=json > "$RUNNER_TEMP/integrated/integrate.json" || rc=$?
+          cat "$RUNNER_TEMP/integrated/integrate.json"
+          verdict="$(jq -r '.verdict // empty' "$RUNNER_TEMP/integrated/integrate.json" 2>/dev/null || true)"
+          head="$(jq -r '.head // empty' "$RUNNER_TEMP/integrated/integrate.json" 2>/dev/null || true)"
+          case "$rc:$verdict" in
+            0:INTEGRATED|1:ESCALATED) ;;
+            *) echo "::error::integrate.mjs failed (exit $rc, verdict '${verdict:-none}'); nothing is pushed"; exit 1 ;;
+          esac
+          [[ "$(git --no-replace-objects rev-parse "refs/heads/$BRANCH")" == "$head" ]] || { echo "::error::$BRANCH is not at the head integrate reported ($head)"; exit 1; }
+          if [[ "$head" != "$START" ]]; then
+            git --no-replace-objects bundle create "$RUNNER_TEMP/integrated/integrated.bundle" "$START..refs/heads/$BRANCH" || { echo "::error::could not bundle $BRANCH"; exit 1; }
+          fi
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the integrated branch
+        uses: actions/upload-artifact@v4
+        with:
+          name: anvil-integrated-wave-${{ inputs.wave }}
+          path: ${{ runner.temp }}/integrated/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  grade:
+    name: grade
+    needs: [plan, integrate]
+    if: ${{ !cancelled() && needs.integrate.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the wave's start
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.start_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the integrated branch
+        uses: actions/download-artifact@v4
+        with:
+          name: anvil-integrated-wave-${{ inputs.wave }}
+          path: ${{ runner.temp }}/integrated
+
+      - name: Check out the integrated head
+        env:
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          HEAD_SHA: ${{ needs.integrate.outputs.head }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::integrate reported no head"; exit 1; }
+          bundle="$RUNNER_TEMP/integrated/integrated.bundle"
+          if [[ -s "$bundle" ]]; then git -c core.hooksPath=/dev/null fetch -q "$bundle" "+refs/heads/$BRANCH:refs/remotes/integrated/$BRANCH"; fi
+          git -c core.hooksPath=/dev/null checkout -q --detach "$HEAD_SHA"
+          [[ "$(git rev-parse HEAD)" == "$HEAD_SHA" ]]
+
+      - name: Pin jig/bin
+        env:
+          JIG_SHA: ${{ needs.plan.outputs.jig_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pin"
+          git archive "$JIG_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
+
+      - name: Download the prepared checkout
+        uses: actions/download-artifact@v4
+        with:
+          name: graph-prepared-${{ inputs.wave }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: |
+          npm ci --no-audit --no-fund
+
+      - name: Grade (value and spec lines of stamped steps, every regression line; fails on a red line)
+        env:
+          PLAN: ${{ inputs.plan }}
+          NODE_OPTIONS: --max-old-space-size=7168
+        run: |
+          mkdir -p "$RUNNER_TEMP/grade"
+          bash scripts/self/build-env.sh write || echo "::warning::build-env write exited $?; the DoD lines run without the dummy .env"
+          trap 'bash scripts/self/build-env.sh remove || true' EXIT
+          node "$RUNNER_TEMP/pin/jig/bin/integrate.mjs" grade --plan "$PLAN" > "$RUNNER_TEMP/grade/grade.json"
+
+      - name: Upload the grade
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: anvil-grade-wave-${{ inputs.wave }}
+          path: ${{ runner.temp }}/grade/grade.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: publish
+    needs: [plan, integrate, grade]
+    if: ${{ !cancelled() && needs.integrate.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Mint the App token for pushes (when configured)
+        id: app
+        if: ${{ vars.JIG_APP_CLIENT_ID != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.JIG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.JIG_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Checkout the wave's start
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.start_ref }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+
+      - name: Warn when the App token could not be minted
+        if: ${{ vars.JIG_APP_CLIENT_ID != '' && steps.app.outputs.token == '' }}
+        run: echo "::warning::vars.JIG_APP_CLIENT_ID is set but no App token was minted (check JIG_APP_PRIVATE_KEY and the App's installation); this push uses GITHUB_TOKEN"
+
+      - name: Download the integrated branch
+        uses: actions/download-artifact@v4
+        with:
+          name: anvil-integrated-wave-${{ inputs.wave }}
+          path: ${{ runner.temp }}/integrated
+
+      - name: Download the grade
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: anvil-grade-wave-${{ inputs.wave }}
+          path: ${{ runner.temp }}/grade
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Pin jig/bin
+        env:
+          JIG_SHA: ${{ needs.plan.outputs.jig_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pin"
+          git archive "$JIG_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
+
+      - name: Escalate what the grade found, and push the integration branch
+        id: publish
+        env:
+          PLAN: ${{ inputs.plan }}
+          WAVE: ${{ inputs.wave }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          STEPS: ${{ needs.plan.outputs.steps }}
+          START: ${{ needs.plan.outputs.start_ref }}
+          HEAD_SHA: ${{ needs.integrate.outputs.head }}
+          GRADE_RESULT: ${{ needs.grade.result }}
+        run: |
+          set -euo pipefail
+          head="$HEAD_SHA"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::integrate reported no head"; exit 1; }
+          bundle="$RUNNER_TEMP/integrated/integrated.bundle"
+          if [[ -s "$bundle" ]]; then
+            git -c core.hooksPath=/dev/null fetch -q "$bundle" "+refs/heads/$BRANCH:refs/remotes/integrated/$BRANCH"
+            [[ "$(git rev-parse "refs/remotes/integrated/$BRANCH")" == "$head" ]] || { echo "::error::the bundle's $BRANCH is not the head integrate reported ($head)"; exit 1; }
+          else
+            [[ "$head" == "$START" ]] || { echo "::error::no bundle, yet integrate reported $head, not the wave's start $START"; exit 1; }
+          fi
+          git config user.name "anvil-loop[bot]"
+          git config user.email "anvil-loop@users.noreply.github.com"
+          git -c core.hooksPath=/dev/null checkout -q -B "$BRANCH" "$head"
+          rc=0
+          node "$RUNNER_TEMP/pin/jig/bin/integrate.mjs" escalate --plan "$PLAN" --branch "$BRANCH" --wave "$WAVE" --steps "$STEPS" \
+            --grade "$RUNNER_TEMP/grade/grade.json" --grade-result "$GRADE_RESULT" > "$RUNNER_TEMP/escalate.json" || rc=$?
+          cat "$RUNNER_TEMP/escalate.json"
+          verdict="$(jq -r '.verdict // empty' "$RUNNER_TEMP/escalate.json" 2>/dev/null || true)"
+          case "$rc:$verdict" in
+            0:INTEGRATED|1:ESCALATED) ;;
+            *) echo "::error::escalating the grade failed (exit $rc, verdict '${verdict:-none}'); nothing is pushed"; exit 1 ;;
+          esac
+          git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          echo "graded=$([[ "$rc" == 0 ]] && echo clean || echo escalated)" >> "$GITHUB_OUTPUT"
+
+      - name: Grade the integrated branch (dod-checks)
+        if: ${{ fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) || needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          BASE: ${{ inputs.base }}
+        run: |
+          args=(-f ref="$BRANCH")
+          case " $(tr -d '[],' <<< '[main]') " in
+            *" $BASE "*) args+=(-f base="$BASE") ;;
+          esac
+          gh workflow run dod-checks.yml "${args[@]}" \
+            || echo "::warning::could not dispatch dod-checks.yml for $BRANCH; grade it by hand with gh workflow run dod-checks.yml -f ref=$BRANCH"
+
+      - name: Dispatch the next wave
+        if: ${{ needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ inputs.plan }}
+          BASE: ${{ inputs.base }}
+          WAVE: ${{ inputs.wave }}
+          WORKERS: ${{ inputs.workers }}
+          MAX_PARALLEL: ${{ inputs.max_parallel }}
+          PRIOR_RUNS: ${{ inputs.prior_runs }}
+        run: |
+          gh workflow run anvil-graph.yml --ref "$GITHUB_REF_NAME" -f plan="$PLAN" -f base="$BASE" \
+            -f wave="$((WAVE + 1))" -f workers="$WORKERS" -f max_parallel="$MAX_PARALLEL" \
+            -f prior_runs="${PRIOR_RUNS:+$PRIOR_RUNS,}$GITHUB_RUN_ID"
+
+      - name: Stop on an escalation
+        if: ${{ needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean' }}
+        run: |
+          jq -r '(.escalations[]?, .asked[]?) | gsub("[\\r\\n]"; " ")' "$RUNNER_TEMP/integrated/integrate.json" "$RUNNER_TEMP/escalate.json" 2>/dev/null || true
+          echo "::error::the wave escalated; the entries above are committed to the plan's ## Escalations chapter on the integration branch"
+          exit 1
+
+  report:
+    name: report
+    needs:
+      - plan
+      - prepare
+      - integrate
+      - grade
+      - publish
+    if: ${{ !cancelled() && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      statuses: write
+    steps:
+      - name: Mint the App token for pushes and pull requests (when configured)
+        id: app
+        if: ${{ vars.JIG_APP_CLIENT_ID != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.JIG_APP_CLIENT_ID }}
+          private-key: ${{ secrets.JIG_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout the base (every branch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.base }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+
+      - name: Download the grade
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: anvil-grade-wave-${{ inputs.wave }}
+          path: ${{ runner.temp }}/grade
+
+      - name: Download the step workers' records
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: anvil-step-*
+          path: ${{ runner.temp }}/records/${{ github.run_id }}
+
+      - name: Download the earlier waves' records and every wave's jobs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PRIOR_RUNS: ${{ inputs.prior_runs }}
+        run: |
+          set -uo pipefail
+          dir="$RUNNER_TEMP/records"
+          for id in ${PRIOR_RUNS//,/ } "$GITHUB_RUN_ID"; do
+            [[ "$id" =~ ^[0-9]+$ ]] || { echo "::warning::prior_runs entry '$id' is not a run id; skipped"; continue; }
+            mkdir -p "$dir/$id"
+            if [[ "$id" != "$GITHUB_RUN_ID" ]]; then
+              gh run download "$id" --repo "$REPO" --pattern 'anvil-step-*' --dir "$dir/$id" \
+                || echo "::warning::could not download run $id's step records; the report leaves its steps' reviews and minutes out"
+            fi
+            gh run view "$id" --repo "$REPO" --json jobs > "$dir/$id/jobs.json" \
+              || { rm -f "$dir/$id/jobs.json"; echo "::warning::could not read run $id's jobs; its orchestration minutes are left out"; }
+          done
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Pin jig/bin
+        env:
+          JIG_SHA: ${{ needs.plan.outputs.jig_sha }}
+        run: |
+          set -euo pipefail
+          sha="${JIG_SHA:-$(git rev-parse -q --verify "refs/remotes/origin/main^{commit}" || true)}"
+          [[ -n "$sha" ]] && git cat-file -e "$sha:jig/bin/report.mjs" 2>/dev/null \
+            || { echo "::error::origin/main carries no jig/bin/report.mjs, so this run cannot report"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/pin"
+          git archive "$sha" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
+
+      - name: Put the capture's screenshots in the rounds that wait on a pick
+        continue-on-error: true
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          set -euo pipefail
+          slug="$(basename "$PLAN")"
+          branch="anvil/${slug%.[mM][dD]}"
+          rc=0
+          git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null || rc=$?
+          if (( rc == 2 )); then echo "origin has no $branch, so no round waits on a pick"; exit 0; fi
+          (( rc == 0 )) || { echo "::warning::cannot ask origin whether $branch exists (git ls-remote exit $rc); the rounds are left as they are"; exit 1; }
+          git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+          git -c core.hooksPath=/dev/null checkout -q -B "$branch" "refs/remotes/origin/$branch"
+          head="$(git rev-parse HEAD)"
+          node "$RUNNER_TEMP/pin/jig/bin/design-round.mjs" pending --plan "$PLAN" > "$RUNNER_TEMP/pending.json"
+          jq -r '.[]' "$RUNNER_TEMP/pending.json" > "$RUNNER_TEMP/pending.txt"
+          art="$RUNNER_TEMP/design-capture"
+          touched=0
+          while IFS= read -r r; do
+            said=""
+            if [[ -z "${CAPTURE_RESULT:-}" ]]; then
+              status=off
+            elif [[ "$CAPTURE_RESULT" != skipped ]] && [[ -d "$art/$r" ]] \
+              && said="$(node "$RUNNER_TEMP/pin/jig/bin/design-round.mjs" accept "$r" "$art/$r" --head "$head" --plan "$PLAN" < /dev/null)"; then
+              status=pass
+            elif [[ "$CAPTURE_RESULT" == failure ]]; then
+              status="fail:the capture job failed"
+            elif [[ "$CAPTURE_RESULT" == cancelled ]]; then
+              status="fail:the capture job was stopped before it finished"
+            elif [[ "$CAPTURE_RESULT" != success ]]; then
+              status="fail:the capture job didn't run"
+            elif [[ ! -d "$art" ]]; then
+              status="fail:the capture job didn't report back"
+            elif [[ ! -d "$art/$r" ]]; then
+              status="fail:the capture job finished without this round's images"
+            else
+              [[ -n "$said" ]] || said="the capture couldn't be checked"
+              status="fail:$said"
+            fi
+            if [[ "$status" != pass && ( -e "$r/capture.json" || -L "$r/capture.json" ) ]] \
+              && node "$RUNNER_TEMP/pin/jig/bin/design-round.mjs" gallery "$r" --status pass < /dev/null; then
+              echo "$r keeps the capture it already holds (this run's: ${status#fail:})"
+              git add -A -- "$r"
+              touched=$((touched + 1))
+              continue
+            fi
+            if node "$RUNNER_TEMP/pin/jig/bin/design-round.mjs" gallery "$r" --status "$status" < /dev/null; then
+              git add -A -- "$r"
+              touched=$((touched + 1))
+            else
+              echo "::warning::could not write the gallery of $r"
+            fi
+          done < "$RUNNER_TEMP/pending.txt"
+          (( touched > 0 )) || exit 0
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "anvil-loop[bot]"
+          git config user.email "anvil-loop@users.noreply.github.com"
+          git -c core.hooksPath=/dev/null commit -q -m "report(${slug%.[mM][dD]}): screenshots for the rounds that wait on a pick"
+          git -c core.hooksPath=/dev/null push origin "refs/heads/$branch:refs/heads/$branch" \
+            || { echo "::warning::could not push the rounds' screenshots to $branch; the report renders without them"; exit 1; }
+
+      - name: Report (a pull request, or one question on the tracking issue)
+        id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ steps.app.outputs.token }}
+          APP_WANTED: ${{ vars.JIG_APP_CLIENT_ID != '' }}
+          REPO: ${{ github.repository }}
+          PLAN: ${{ inputs.plan }}
+          BASE: ${{ inputs.base }}
+          WAVE: ${{ inputs.wave }}
+          WORKERS: ${{ inputs.workers }}
+          MAX_PARALLEL: ${{ inputs.max_parallel }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          INTEGRATE_RESULT: ${{ needs.integrate.result }}
+          GRADE_RESULT: ${{ needs.grade.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TRIGGER: '^$'
+        run: |
+          set -euo pipefail
+          slug="$(basename "$PLAN")"
+          branch="anvil/${slug%.[mM][dD]}"
+          git config user.name "anvil-loop[bot]"
+          git config user.email "anvil-loop@users.noreply.github.com"
+          rc=0
+          git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null || rc=$?
+          case "$rc" in
+            0) git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+               git -c core.hooksPath=/dev/null checkout -q -B "$branch" "refs/remotes/origin/$branch" ;;
+            2) git -c core.hooksPath=/dev/null checkout -q -B "$branch" ;;
+            *) echo "::error::cannot ask origin whether $branch exists (git ls-remote exit $rc)"; exit 1 ;;
+          esac
+          PR_TOKEN="${PR_TOKEN:-}" APP_WANTED="${APP_WANTED:-false}"
+          if [[ "$APP_WANTED" == true && -z "$PR_TOKEN" ]]; then
+            echo "::warning::vars.JIG_APP_CLIENT_ID is set but no App token was minted (check JIG_APP_PRIVATE_KEY and the App's installation); this run uses GITHUB_TOKEN"
+          fi
+          in_pr_branches=false
+          case " $(tr -d '[],' <<< '[main]') " in
+            *" $BASE "*) in_pr_branches=true ;;
+          esac
+          own_checks=false
+          if [[ -n "$PR_TOKEN" && "$in_pr_branches" == true ]]; then
+            open_pr="$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty')" || open_pr=unknown
+            if [[ -z "$open_pr" ]]; then own_checks=true; fi
+          fi
+          stopped=""
+          for job in "plan:$PLAN_RESULT" "prepare:$PREPARE_RESULT" "integrate:$INTEGRATE_RESULT" "publish:$PUBLISH_RESULT"; do
+            [[ "${job#*:}" == success ]] || { stopped="the ${job%%:*} job ended ${job#*:}"; break; }
+          done
+          live="" live_by=""
+          node "$RUNNER_TEMP/pin/jig/bin/report.mjs" --plan "$PLAN" --trusted-ref "refs/remotes/origin/$BASE" --format=json > "$RUNNER_TEMP/probe.json"
+          code=2
+          if git diff --no-renames --name-only "refs/remotes/origin/$BASE...HEAD" > "$RUNNER_TEMP/changed.txt"; then
+            code=0
+            grep -Eq -e "$TRIGGER" "$RUNNER_TEMP/changed.txt" || code=$?
+            if (( code == 2 )); then code=3; fi
+          fi
+          if [[ "$code" == 0 ]]; then live_by=paths; fi
+          if [[ "$own_checks" == true && "$live_by" == paths ]]; then
+            live="run by this pull request's own live-gate (it changes paths matching $TRIGGER)"
+          elif [[ "$(jq -r '.liveLines' "$RUNNER_TEMP/probe.json")" != 0 ]]; then
+            live="dispatched for this pull request (the plan has live: lines)"
+          else
+            case "$code" in
+              0) live="dispatched for this pull request (it changes paths matching $TRIGGER)" ;;
+              1) ;;
+              2) live="dispatched for this pull request (its changes against $BASE could not be listed)" ;;
+              *) live="dispatched for this pull request (verify.liveTrigger is not a valid extended regex)" ;;
+            esac
+          fi
+          if [[ -z "$live" ]]; then
+            labelled=false
+            known="$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty')" || known=unknown
+            if [[ "$known" == unknown ]]; then
+              labelled=unknown
+            elif [[ -n "$known" ]]; then
+              labelled="$(gh pr view "$known" --json labels --jq 'any(.labels[]; .name == "live-gate")')" || labelled=unknown
+            fi
+            case "$labelled" in
+              false) ;;
+              true) live="dispatched for this pull request (it carries the live-gate label)" ;;
+              *) live="dispatched for this pull request (its labels could not be read)"; echo "::warning::could not read the open pull request's labels for $branch, so the live gate is dispatched" ;;
+            esac
+          fi
+          args=(--plan "$PLAN" --trusted-ref "refs/remotes/origin/$BASE" --base "$BASE" --wave "$WAVE" --workers "$WORKERS" --max-parallel "$MAX_PARALLEL"
+            --run-url "$RUN_URL" --evidence-url "$RUN_URL" --records "$RUNNER_TEMP/records" --out "$RUNNER_TEMP/body.md"
+            --live "${live:-not needed: no live: line, and nothing matches $TRIGGER}" --format=json)
+          if [[ -s "$RUNNER_TEMP/grade/grade.json" ]]; then args+=(--grade "$RUNNER_TEMP/grade/grade.json" --grade-result "$GRADE_RESULT"); fi
+          if [[ -n "$stopped" ]]; then args+=(--stopped "$stopped" --write); fi
+          node "$RUNNER_TEMP/pin/jig/bin/report.mjs" "${args[@]}" > "$RUNNER_TEMP/report.json"
+          kind="$(jq -r '.kind' "$RUNNER_TEMP/report.json")"
+          issue="$(jq -r '.issue // empty' "$RUNNER_TEMP/report.json")"
+          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$(jq -r '.written' "$RUNNER_TEMP/report.json")" == true ]]; then
+            git add -- "$PLAN"
+            git -c core.hooksPath=/dev/null commit -q -m "report(${slug%.[mM][dD]}): escalate why wave $WAVE stopped"
+            git -c core.hooksPath=/dev/null push origin "refs/heads/$branch:refs/heads/$branch"
+          fi
+          post() {
+            [[ -n "$issue" ]] || { echo "::error::the plan names no **Issue**: #<n>, so the report has nowhere to go but this run's summary"; exit 1; }
+            gh label create "$1" --color "$2" --description "$3" >/dev/null 2>&1 || true
+            gh issue comment "$issue" --body-file "$RUNNER_TEMP/body.md" >/dev/null
+            gh issue edit "$issue" --add-label "$1" >/dev/null
+          }
+          if [[ "$kind" == blocked ]]; then
+            post needs-decision D93F0B "A graph run waits on a /decide answer"
+            echo "::error::the run is blocked on one decision, posted on #$issue; answer it there with /decide"
+            exit 1
+          fi
+          delivered=true
+          pr="$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty')"
+          created=false
+          if [[ -n "$pr" ]]; then
+            GH_TOKEN="${PR_TOKEN:-$GH_TOKEN}" gh pr edit "$pr" --body-file "$RUNNER_TEMP/body.md" >/dev/null
+          elif url="$(GH_TOKEN="${PR_TOKEN:-$GH_TOKEN}" gh pr create --base "$BASE" --head "$branch" --title "$(jq -r '.title' "$RUNNER_TEMP/report.json")" --body-file "$RUNNER_TEMP/body.md")"; then
+            pr="${url##*/}" created=true
+          else
+            delivered=false
+            if [[ -n "$PR_TOKEN" ]]; then
+              echo "::error::gh pr create failed with the App token (see above; check the App is installed on this repository with Pull requests: write); the report goes to #${issue:-?} instead"
+            else
+              echo "::error::gh pr create failed (see above; when Actions may not open pull requests, flip Settings → Actions → General → \"Allow GitHub Actions to create and approve pull requests\"); the report goes to #${issue:-?} instead"
+            fi
+            post jig:pr-blocked FBCA04 "A graph run finished, but its pull request could not be opened"
+          fi
+          [[ "$created" == true ]] || own_checks=false
+          if [[ "$pr" =~ ^[0-9]+$ ]]; then
+            args=(-f pr="$pr")
+            if [[ "$in_pr_branches" == true ]]; then args+=(-f base="$BASE"); fi
+            if [[ "$own_checks" == true ]]; then
+              echo "graded=pr" >> "${GITHUB_OUTPUT:-/dev/null}"
+            elif gh workflow run dod-checks.yml "${args[@]}"; then
+              echo "graded=pr" >> "${GITHUB_OUTPUT:-/dev/null}"
+            else
+              echo "::warning::could not dispatch dod-checks.yml for #$pr; the next step grades $branch instead"
+            fi
+            head="$(git rev-parse HEAD)"
+            status() {
+              gh api -X POST "repos/$REPO/statuses/$head" -f state="$1" -f context=live-gate -f description="$2" -f target_url="$RUN_URL" >/dev/null \
+                || echo "::warning::could not set the $1 live-gate status on #$pr"
+            }
+            if [[ -z "$live" ]]; then
+              status success "not needed: no live: line, and nothing matches the live trigger"
+            elif [[ "$own_checks" == true && "$live_by" == paths ]]; then
+              echo "the pull request's own live-gate run deploys it (it changes paths matching $TRIGGER)"
+            else
+              status pending "dispatched by the graph; the live-gate run sets the result"
+              gh workflow run live-gate.yml -f pr="$pr" || {
+                echo "::error::could not dispatch live-gate.yml for #$pr; run gh workflow run live-gate.yml -f pr=$pr"
+                status error "the graph could not dispatch the live-gate; dispatch live-gate.yml with pr=$pr"
+                delivered=false
+              }
+            fi
+          fi
+          if [[ "$(jq -r '.dod.green' "$RUNNER_TEMP/report.json")" != true ]]; then
+            echo "::error::the Definition of Done on $branch is $(jq -r '.dod.verdict' "$RUNNER_TEMP/report.json"), not DOD_GREEN"
+            exit 1
+          fi
+          [[ "$delivered" == true ]] || exit 1
+
+      - name: Grade the integrated branch when the pull request's grading was not dispatched
+        if: ${{ !cancelled() && needs.publish.result == 'success' && fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves) && steps.report.outputs.graded != 'pr' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          BASE: ${{ inputs.base }}
+        run: |
+          args=(-f ref="$BRANCH")
+          case " $(tr -d '[],' <<< '[main]') " in
+            *" $BASE "*) args+=(-f base="$BASE") ;;
+          esac
+          gh workflow run dod-checks.yml "${args[@]}" \
+            || echo "::warning::could not dispatch dod-checks.yml for $BRANCH; grade it by hand with gh workflow run dod-checks.yml -f ref=$BRANCH"

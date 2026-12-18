@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "plan": "docs/plans/demo.md",
+  "step": 1,
+  "agent": "code-review",
+  "agentType": "code-review",
+  "agentId": "a130",
+  "session": "s1",
+  "startedAt": "2026-10-10T12:30:00Z",
+  "at": "2026-10-10T12:30:00Z",
+  "head": "0000000000000000000000000000000000000000",
+  "tree": "1111111111111111111111111111111111111111",
+  "verdict": "CHANGES_REQUESTED",
+  "blockers": [
+    "blocker 1"
+  ],
+  "should_fix": [],
+  "evidence": []
+}
