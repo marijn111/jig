@@ -51,8 +51,17 @@
 # a copy archived at the run's jig_sha; a run by hand, from the checkout.
 #
 # The step appends one row to .anvil-runs/<slug>/metrics.jsonl: outcome, wall
-# time, grade rounds, transient retries, and the summed duration_ms,
+# time, grade rounds, transient retries, the failure's class and reason, the
+# usage-limit waits and the seconds they took, and the summed duration_ms,
 # duration_api_ms, total_cost_usd and modelUsage of its sessions, each also listed.
+#
+# A session that stops at a usage limit is read by the pinned usage-limit.mjs.
+# When its reset is known, at most three hours away, the step has waited fewer
+# than two times, and the reset plus a 30-minute margin falls before the job's
+# deadline, the driver sleeps until two minutes past the reset and resumes the
+# session (a `limit-resume` session, which uses no retry). Otherwise the step
+# ends `limited`: .anvil-runs/<slug>/dod/step-<N>.json records the reset and the
+# limit's kind, and the branch is preserved as on a hard failure.
 # After each session the pinned session-digest.mjs, when the pin has it, writes
 # .anvil-runs/<slug>/<log base>.digest.json from the session's transcript.
 #
@@ -80,6 +89,9 @@
 #   CLAUDE_CODE_OAUTH_TOKEN  Subscription token (required unless ANTHROPIC_API_KEY set).
 #   ANVIL_BASE_BRANCH        The branch merged before the step (falls back to the checked-out branch).
 #   ANVIL_JIG_PIN_SHA        The run's jig commit, which jig/bin is pinned from (optional).
+#   ANVIL_JOB_DEADLINE_EPOCH When the job is killed, in epoch seconds (default: the driver's start + 340 minutes).
+#   ANVIL_LIMIT_NOW_EPOCH    The clock a usage-limit wait is judged by, in epoch seconds (tests; default: now).
+#   ANVIL_LIMIT_SLEEP_S      Seconds a usage-limit wait sleeps instead of until the reset (tests).
 #
 # Requires on the runner: claude, jq, git, node (all present on ubuntu-latest
 # after `npm i -g @anthropic-ai/claude-code`). Static verification only — no
@@ -172,8 +184,11 @@ SESSIONS_LOG=""
 SESSION_KIND=""
 GRADE_ROUNDS=0
 STEP_OUTCOME=""
+FAILURE_CLASS=""; FAILURE_REASON=""
+LIMIT_WAITS=0; LIMIT_WAIT_S=0
 metrics_start() {  # $1 = "step:<N>", $2 = sessions log
   METRICS_PENDING="$1"; SESSIONS_LOG="$2"; GRADE_ROUNDS=0; STEP_OUTCOME=""
+  FAILURE_CLASS=""; FAILURE_REASON=""; LIMIT_WAITS=0; LIMIT_WAIT_S=0
   METRICS_T0="$(date +%s)"; METRICS_STARTED="$(date -u +%FT%TZ)"
   : > "$SESSIONS_LOG"
 }
@@ -184,6 +199,8 @@ flush_metrics() {  # $1 = outcome; never fails
   if [[ -s "$SESSIONS_LOG" ]]; then sessions="$(jq -cs . "$SESSIONS_LOG" 2>/dev/null)" || sessions='[]'; fi
   jq -cn --argjson s "$sessions" --arg plan "${PLAN_REL:-}" --arg kind "${what%%:*}" --arg step "${what#*:}" \
     --arg outcome "$1" --argjson rounds "${GRADE_ROUNDS:-0}" --arg started "${METRICS_STARTED:-}" \
+    --arg fclass "${FAILURE_CLASS:-}" --arg freason "${FAILURE_REASON:-}" \
+    --argjson waits "${LIMIT_WAITS:-0}" --argjson waited "${LIMIT_WAIT_S:-0}" \
     --arg ended "$(date -u +%FT%TZ)" --argjson wall "$(( $(date +%s) - ${METRICS_T0:-$(date +%s)} ))" '
     def total(f): [ $s[] | f | numbers ] | add // 0;
     { schema: 1, plan: $plan, kind: $kind, step: (if $step == "" then null else ($step | tonumber) end),
@@ -191,6 +208,9 @@ flush_metrics() {  # $1 = outcome; never fails
       duration_ms: total(.duration_ms), duration_api_ms: total(.duration_api_ms),
       total_cost_usd: total(.total_cost_usd), num_turns: total(.num_turns),
       grade_rounds: $rounds, transient_retries: ([ $s[] | select(.kind == "retry") ] | length),
+      failure_class: (if $fclass == "" then null else $fclass end),
+      failure_reason: (if $freason == "" then null else $freason[0:200] end),
+      limit_waits: $waits, limit_wait_s: $waited,
       modelUsage: (reduce ($s[] | (.modelUsage // {}) | objects | to_entries[]) as $m ({};
         .[$m.key] = (reduce ($m.value | objects | to_entries[]) as $f (.[$m.key] // {};
           .[$f.key] = (if ($f.value | type) != "number" or ((.[$f.key] // 0) | type) != "number" then $f.value
@@ -244,6 +264,17 @@ RETRY_DELAY_S="${ANVIL_RETRY_DELAY_S:-20}"
 [[ "$HELPER_LIMIT_S" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "ANVIL_HELPER_LIMIT_S must be a non-negative integer without leading zeros (got: $HELPER_LIMIT_S)"
 [[ "$RETRY_DELAY_S" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "ANVIL_RETRY_DELAY_S must be a non-negative integer without leading zeros (got: $RETRY_DELAY_S)"
 (( RETRY_DELAY_S <= 20 )) || RETRY_DELAY_S=20
+LIMIT_NOW_EPOCH="${ANVIL_LIMIT_NOW_EPOCH:-}"
+LIMIT_SLEEP_S="${ANVIL_LIMIT_SLEEP_S:-}"
+[[ -z "$LIMIT_NOW_EPOCH" || "$LIMIT_NOW_EPOCH" =~ ^[1-9][0-9]{0,11}$ ]] || die "ANVIL_LIMIT_NOW_EPOCH must be epoch seconds (got: $LIMIT_NOW_EPOCH)"
+[[ -z "$LIMIT_SLEEP_S" || "$LIMIT_SLEEP_S" =~ ^(0|[1-9][0-9]{0,8})$ ]] || die "ANVIL_LIMIT_SLEEP_S must be a non-negative integer without leading zeros (got: $LIMIT_SLEEP_S)"
+limit_now() { if [[ -n "$LIMIT_NOW_EPOCH" ]]; then printf '%s\n' "$LIMIT_NOW_EPOCH"; else date +%s; fi; }
+DEADLINE_EPOCH="${ANVIL_JOB_DEADLINE_EPOCH:-}"
+if [[ -z "$DEADLINE_EPOCH" ]]; then
+  DEADLINE_EPOCH=$(( $(limit_now) + 340 * 60 ))
+elif [[ ! "$DEADLINE_EPOCH" =~ ^[1-9][0-9]{0,11}$ ]]; then
+  die "ANVIL_JOB_DEADLINE_EPOCH must be epoch seconds (got: $DEADLINE_EPOCH)"
+fi
 
 VERSIONS="$WORK_DIR/jig/versions.json"
 [[ -f "$VERSIONS" ]] || die "no $VERSIONS (the pinned models live there)"
@@ -576,7 +607,7 @@ session_env() {  # $1 = step number -> sets SESSION_ENV
 # Runner (in-place — no worktree cd)
 # ---------------------------------------------------------------------------
 RESUME_SID=""
-run_claude() {  # $1=prompt $2=log-basename [extra claude args...] -> sets RESULT RC IS_ERROR SUBTYPE SID REASON
+run_claude() {  # $1=prompt $2=log-basename [extra claude args...] -> sets RESULT RC IS_ERROR SUBTYPE SID REASON LAST_OUT ANSWERED
   local prompt="$1" base="$2"; shift 2
   local out="$LOG_DIR/$base.json" err="$LOG_DIR/$base.err"
   local args=( -p "$prompt" --output-format json --dangerously-skip-permissions
@@ -600,13 +631,18 @@ run_claude() {  # $1=prompt $2=log-basename [extra claude args...] -> sets RESUL
   IS_ERROR="$(jq -r 'if .is_error == true then "true" else "false" end' "$out" 2>/dev/null || echo true)"
   SUBTYPE="$(jq -r '.subtype // "unknown"' "$out" 2>/dev/null || echo unknown)"
   SID="$(jq -r '.session_id // empty' "$out" 2>/dev/null || true)"
+  LAST_OUT="$out"
+  ANSWERED=0
+  jq -e '.total_cost_usd | type == "number" and . > 0' "$out" >/dev/null 2>&1 && ANSWERED=1
   REASON="$RESULT"
   if [[ -n "$SESSIONS_LOG" ]]; then
     if jq -e 'type == "object"' "$out" >/dev/null 2>&1; then
       jq -c --arg kind "$SESSION_KIND" --argjson rc "$RC" '{ kind: $kind, rc: $rc, session_id: (.session_id // null),
         subtype: (.subtype // null), is_error: (.is_error // null), num_turns: (.num_turns // null),
         duration_ms: (.duration_ms // null), duration_api_ms: (.duration_api_ms // null),
-        total_cost_usd: (.total_cost_usd // null), modelUsage: (.modelUsage // {}) }' "$out" >> "$SESSIONS_LOG" 2>/dev/null || true
+        total_cost_usd: (.total_cost_usd // null), modelUsage: (.modelUsage // {}),
+        api_error: (.api_error // null), api_error_status: (.api_error_status // null),
+        terminal_reason: (.terminal_reason // null) }' "$out" >> "$SESSIONS_LOG" 2>/dev/null || true
     else
       jq -cn --arg kind "$SESSION_KIND" --argjson rc "$RC" '{ kind: $kind, rc: $rc, unreadable: true }' >> "$SESSIONS_LOG" 2>/dev/null || true
     fi
@@ -657,21 +693,88 @@ is_transient() {  # $1=rc $2=is_error $3=reason -> 0 (retry) / 1 (no)
   return $yes
 }
 
-# RESUME_SID, when set, is resumed by the first attempt instead of starting a new session.
+# A usage limit on the last result: 0 with LIMIT_KIND, LIMIT_RESET_AT and LIMIT_WAIT (seconds, or empty when the
+# reset is unknown) set, 1 when the result is not one. Read by the pinned usage-limit.mjs; a pin without it, or a
+# run of it that fails, still knows the limit by its api_error, with the reset unknown.
+limit_hit() {
+  local bin="$JIG_PIN/bin/usage-limit.mjs" json="" now when
+  LIMIT_KIND=""; LIMIT_RESET_AT=""; LIMIT_WAIT=""
+  jq -e 'type == "object"' "$LAST_OUT" >/dev/null 2>&1 || return 1
+  now="$(limit_now)"
+  when="$(date -u -d "@$now" +%FT%TZ 2>/dev/null || date -u -r "$now" +%FT%TZ)"
+  repin_jig
+  if [[ -f "$bin" ]]; then
+    json="$(run_node 60 "$bin" --result "$LAST_OUT" --now "$when" --format=json 2>>"$LOG_DIR/usage-limit.err")" || json=""
+    jq -e 'type == "object" and (.limited | type) == "boolean"' <<< "$json" >/dev/null 2>&1 || json=""
+  fi
+  if [[ -n "$json" ]]; then
+    jq -e '.limited' <<< "$json" >/dev/null || return 1
+    LIMIT_KIND="$(jq -r '.kind // "unknown"' <<< "$json")"
+    LIMIT_RESET_AT="$(jq -r '.reset_at // empty' <<< "$json")"
+    LIMIT_WAIT="$(jq -r '.wait_s // empty' <<< "$json")"
+    [[ "$LIMIT_KIND" =~ ^(session|weekly|unknown)$ ]] || LIMIT_KIND=unknown
+    [[ "$LIMIT_RESET_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || LIMIT_RESET_AT=""
+    [[ "$LIMIT_WAIT" =~ ^[1-9][0-9]{0,8}$ && -n "$LIMIT_RESET_AT" ]] || { LIMIT_WAIT=""; LIMIT_RESET_AT=""; }
+    return 0
+  fi
+  jq -e '.api_error == "usage_limit_reached"' "$LAST_OUT" >/dev/null 2>&1 || return 1
+  LIMIT_KIND=unknown
+  log "  ⚠ usage limit: the pinned jig/bin cannot read its reset (see $LOG_DIR/usage-limit.err) — the reset is unknown"
+  return 0
+}
+
+# 0 when the limit just hit can be waited out in this job; else 1 with LIMIT_WHY.
+LIMIT_MAX_WAITS=2
+LIMIT_MAX_WAIT_S=10800
+LIMIT_PAD_S=120
+LIMIT_MARGIN_S=1800
+limit_fits() {
+  LIMIT_WHY=""
+  if [[ -z "$LIMIT_WAIT" ]]; then
+    LIMIT_WHY="its message names no reset time the loop reads"
+  elif (( LIMIT_WAIT > LIMIT_MAX_WAIT_S )); then
+    LIMIT_WHY="its reset is ${LIMIT_WAIT}s away, more than ${LIMIT_MAX_WAIT_S}s"
+  elif (( LIMIT_WAITS >= LIMIT_MAX_WAITS )); then
+    LIMIT_WHY="the step already waited out $LIMIT_WAITS usage limits"
+  elif (( $(limit_now) + LIMIT_WAIT + LIMIT_PAD_S + LIMIT_MARGIN_S >= DEADLINE_EPOCH )); then
+    LIMIT_WHY="its reset plus a $(( LIMIT_MARGIN_S / 60 ))-minute margin falls after the job's deadline"
+  fi
+  [[ -z "$LIMIT_WHY" ]]
+}
+
+# A sleep the signal traps interrupt: bash runs a trap as soon as `wait` returns, and the traps kill the sleep.
+LIMIT_SLEEP_PID=""
+limit_sleep() {  # $1 = seconds
+  sleep "$1" &
+  LIMIT_SLEEP_PID=$!
+  wait "$LIMIT_SLEEP_PID" || true
+  LIMIT_SLEEP_PID=""
+}
+stop_limit_sleep() {
+  [[ -n "$LIMIT_SLEEP_PID" ]] || return 0
+  kill -TERM "$LIMIT_SLEEP_PID" 2>/dev/null || true
+  LIMIT_SLEEP_PID=""
+}
+
+# RESUME_SID, when set, is resumed by the first attempt instead of starting a new session. A usage limit that
+# fits the job is waited out and resumed without using a retry (limit_fits); one that does not returns 3.
 run_resilient() {  # $1=logbase $2=init prompt $3=continue prompt $4=terminal-sentinel ERE [$5=ERE used instead when a code fence is left open]
   local base="$1" init="$2" cont="$3" done_re="$4" open_fence_re="${5:-}"
-  local attempt=0 logbase="$base" kind="$SESSION_KIND"
+  local attempt=0 logbase="$base" kind="$SESSION_KIND" next=first call_prompt="" call_resume=""
   while :; do
-    if (( attempt == 0 )); then
-      SESSION_KIND="$kind"
-      run_claude "$init" "$logbase" ${RESUME_SID:+--resume "$RESUME_SID"}
-    elif [[ -n "$SID" ]]; then
-      log "  ↻ resuming session $SID to finish where it dropped"
-      run_claude "$cont" "$logbase" --resume "$SID"
-    else
-      log "  ↻ no session id captured — retrying from scratch"
-      run_claude "$init" "$logbase"
-    fi
+    case "$next" in
+      first)
+        SESSION_KIND="$kind"; call_prompt="$init"; call_resume="$RESUME_SID" ;;
+      retry)
+        if [[ -n "$SID" ]]; then
+          log "  ↻ resuming session $SID to finish where it dropped"
+          call_prompt="$cont"; call_resume="$SID"
+        else
+          log "  ↻ no session id captured — retrying from scratch"
+          call_prompt="$init"; call_resume=""
+        fi ;;
+    esac
+    run_claude "$call_prompt" "$logbase" ${call_resume:+--resume "$call_resume"}
 
     if [[ "$IS_ERROR" != "true" && -n "$SID" && ( "$RC" -eq 143 || "$RC" -eq 129 ) ]]; then
       log "  session exited on signal (rc=$RC) after writing its result — judging the result"
@@ -685,13 +788,36 @@ run_resilient() {  # $1=logbase $2=init prompt $3=continue prompt $4=terminal-se
       fi
       if [[ "$RESULT" =~ $re ]]; then return 0; fi
       log "  no terminal sentinel in output — treating as incomplete"
+    elif limit_hit; then
+      if ! limit_fits; then
+        log "  ✖ ${LIMIT_KIND} usage limit${LIMIT_RESET_AT:+ (resets $LIMIT_RESET_AT)}: not waiting, as $LIMIT_WHY"
+        return 3
+      fi
+      LIMIT_WAITS=$(( LIMIT_WAITS + 1 ))
+      local nap=$(( LIMIT_WAIT + LIMIT_PAD_S ))
+      LIMIT_WAIT_S=$(( LIMIT_WAIT_S + nap ))
+      log "  ⏸ ${LIMIT_KIND} usage limit, resets $LIMIT_RESET_AT: waiting ${nap}s (wait $LIMIT_WAITS/$LIMIT_MAX_WAITS)"
+      limit_sleep "${LIMIT_SLEEP_S:-$nap}"
+      if [[ -n "$call_resume" ]]; then
+        # A resumed call's total_cost_usd includes the session's earlier spend, so it cannot tell whether this
+        # call was answered: its own prompt is sent again, so a grade round's findings are never lost.
+        call_prompt="$(limit_again_prompt "$call_prompt")"
+        log "  ↻ resuming session $call_resume again after the usage limit, with the same request"
+      elif [[ "$ANSWERED" == 1 && -n "$SID" ]]; then
+        call_resume="$SID"; call_prompt="$(limit_resume_prompt "$STEP")"
+        log "  ↻ resuming session $call_resume after the usage limit"
+      else
+        log "  ↻ the limited session never got an answer — running its prompt again"
+      fi
+      SESSION_KIND=limit-resume; logbase="${base}.l${LIMIT_WAITS}"; next=limit
+      continue
     elif ! is_transient "$RC" "$IS_ERROR" "$REASON"; then
       return 2
     fi
 
     (( attempt >= RETRIES )) && return 1
     attempt=$(( attempt + 1 ))
-    SESSION_KIND=retry
+    SESSION_KIND=retry; next=retry
     local delay=$(( RETRY_DELAY_S * attempt ))
     log "  transient/incomplete (rc=$RC is_error=$IS_ERROR): ${REASON:0:100}"
     log "  retry $attempt/$RETRIES in ${delay}s"
@@ -716,6 +842,7 @@ if [[ "$DRY_RUN" == 1 ]]; then
   log "Session:   ${SESSION_ENV[*]}"
   log "Pinned:    jig/bin from origin/${PIN_BASE:-<none>} (or the dispatch commit) → ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jig-pinned.XXXXXX/bin (the plan guard and the termination check run from there)"
   log "Done when: the session prints ANVIL_STEP_<n>_DONE and the pinned step-gate.mjs passes (static DoD green, the done-gate's record, a reviewer verdict traced to a subagent transcript); one grade round, then BLOCKED"
+  log "Limits:    a usage limit is waited out when its reset is known, within ${LIMIT_MAX_WAIT_S}s and ${LIMIT_MARGIN_S}s before the job's deadline ($(date -u -d "@$DEADLINE_EPOCH" +%FT%TZ 2>/dev/null || date -u -r "$DEADLINE_EPOCH" +%FT%TZ)), at most $LIMIT_MAX_WAITS times; else the step ends limited"
   log "Metrics:   one row for the step → $LOG_DIR/metrics.jsonl"
   echo "Prompt for step $STEP:"; echo; step_prompt "$STEP"
   exit 0
@@ -810,6 +937,7 @@ preserve_work_on_exit() {
   set +e                            # a preservation handler must never abort on an internal non-zero
   trap '' INT TERM HUP QUIT PIPE    # ignore signals while preserving; PIPE so a closed-stdout SIGPIPE can't kill us mid-log
   stop_claude
+  stop_limit_sleep
   if [[ "$rc" -ne 0 ]]; then flush_metrics failed; preserve_branch "$rc"; fi
   rm -rf "$JIG_PIN"
   exit "$rc"
@@ -819,6 +947,7 @@ on_signal() {  # $1 = signal number; preserve, then re-raise as 128+n
   trap '' INT TERM HUP QUIT PIPE     # ignore further signals mid-push. PIPE is load-bearing: a runner that closed stdout's read end would otherwise SIGPIPE-kill the shell (default disposition) on the next log, BEFORE we preserve — set +e/|| true can't catch a signal-death, only an ignored-PIPE EPIPE return
   log "▲ received signal $1 — preserving work before termination" || true
   stop_claude
+  stop_limit_sleep
   flush_metrics interrupted
   preserve_branch "$((128 + $1))"
   trap - EXIT                        # disarm EXIT only AFTER preserving (defense-in-depth for a non-signal abort)
@@ -839,10 +968,15 @@ after_step_session() {  # $1 = step, $2 = run_resilient's rc, $3 = pre-step sha;
   if ! guard_session "$sha" "the session"; then
     block_step "$n" "$GUARD_SAID" "Step $n: $GUARD_SAID.${GUARD_CHANGED:+ A worker writes fragments to $(step_fragment_dir "$PLAN_REL" "$n")/ instead.}"
   fi
+  if (( rr == 3 )); then
+    end_limited "$n"
+  fi
   if (( rr == 2 )); then
+    FAILURE_CLASS=hard; FAILURE_REASON="$REASON"
     die "Step $n: hard (non-transient) failure — ${REASON:0:160}. See $LOG_DIR/step-$n*.json"
   fi
   if (( rr == 1 )); then
+    FAILURE_CLASS=transient; FAILURE_REASON="$REASON"
     die "Step $n: no clean completion after $RETRIES retries — ${REASON:0:160}."
   fi
   if [[ "$RESULT" == *"ANVIL_STEP_${n}_BLOCKED"* ]]; then
@@ -852,6 +986,15 @@ after_step_session() {  # $1 = step, $2 = run_resilient's rc, $3 = pre-step sha;
     block_step "$n" "${blocked_reason:-(no reason given)}" "Step $n reported a blocker (see above / $LOG_DIR/step-$n*.json)."
   fi
   return 0
+}
+
+end_limited() {  # $1 = step; records the limit as the step's termination and ends it as a hard failure does
+  local n="$1"
+  STEP_OUTCOME=limited; FAILURE_CLASS=limit; FAILURE_REASON="$REASON"
+  mkdir -p "$DOD_DIR" && jq -n --arg reset "$LIMIT_RESET_AT" --arg limit "${LIMIT_KIND:-unknown}" --arg at "$(date -u +%FT%TZ)" \
+    '{ termination: { decision: "limited", reset_at: (if $reset == "" then null else $reset end), limit: $limit, at: $at } }' \
+    > "$DOD_DIR/step-$n.json" || log "  ⚠ could not write the limited record $DOD_DIR/step-$n.json"
+  die "Step $n: stopped at a ${LIMIT_KIND:-unknown} usage limit${LIMIT_RESET_AT:+ that resets $LIMIT_RESET_AT}, as $LIMIT_WHY — ${REASON:0:160}"
 }
 
 step_gate() {  # $1 = step -> 0 when the step may end, 1 with GATE_PROBLEMS ("- <problem>" lines) when not, 2 when it cannot run
