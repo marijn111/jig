@@ -1,0 +1,111 @@
+[
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cat /tmp/settings.json > .claude/settings.json",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "jq . .claude/settings.json | tee .claude/settings.json",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cp /tmp/s.json .claude/settings.local.json",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": {
+      "file_path": "$ROOT/.claude/settings.json",
+      "old_string": "\"Stop\"",
+      "new_string": "\"Stopped\""
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": {
+      "file_path": "$ROOT/.claude/settings.local.json",
+      "content": "{}\n"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "cd .claude && echo {} > settings.json",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "sudo -u root tee .claude/settings.json",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "nice -n 10 tee .claude/settings.json",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "echo \"x\" > \"`echo hi`\" && echo `echo y > .claude/settings.json`",
+      "description": "fixture"
+    }
+  }
+]

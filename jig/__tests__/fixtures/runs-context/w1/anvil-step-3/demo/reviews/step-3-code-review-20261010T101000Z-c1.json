@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "plan": "docs/plans/demo.md",
+  "step": 3,
+  "agent": "code-review",
+  "agentType": "code-review",
+  "model": "claude-opus-5-5",
+  "agentId": "c1",
+  "session": "sess-3a",
+  "startedAt": "2026-10-10T10:05:00Z",
+  "at": "2026-10-10T10:10:00Z",
+  "head": "0000000000000000000000000000000000000000",
+  "tree": "pppppppppppppppppppppppppppppppppppppppp",
+  "verdict": "FAIL",
+  "blockers": [
+    "z"
+  ],
+  "should_fix": [],
+  "evidence": []
+}

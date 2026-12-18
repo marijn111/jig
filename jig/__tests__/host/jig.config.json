@@ -1,0 +1,117 @@
+{
+  "$schema": "./jig/config.schema.json",
+  "ci": {
+    "outputDir": ".github/workflows",
+    "baseBranch": "dev",
+    "prBranches": "[dev, staging]",
+    "awsRegion": "eu-west-1",
+    "awsEnvironment": "cloud-anvil",
+    "nodeVersion": 24,
+    "install": "npm ci --no-audit --no-fund || { echo \"::warning::npm ci failed (a lock this npm rejects, a tarball or integrity failure, or a network error); falling back to plain npm install. On a pull request that changes the lock, dod-checks' lock check names a version mismatch\"; npm install --no-audit --no-fund; }",
+    "installLocked": "npm ci --no-audit --no-fund",
+    "driver": "jig/driver/anvil-orchestrate-ci.sh",
+    "driverLib": "jig/driver/lib",
+    "docsOnly": "^docs/plans/[^/]+\\.md$"
+  },
+  "plan": {
+    "dir": "docs/plans",
+    "maxSteps": 19
+  },
+  "memory": {
+    "dir": ".claude/memory"
+  },
+  "verify": {
+    "prepare": "bash scripts/verify/generate-outputs.sh --app-id test-app-id --branch test-branch --out-dir .",
+    "prepareArtifact": "amplify_outputs.json",
+    "tsc": [
+      "tsconfig.json",
+      "amplify/tsconfig.json"
+    ],
+    "tscIgnore": [
+      "^TS2307: Cannot find module '\\$amplify/env/"
+    ],
+    "static": "npm run test:run -- --shard=${JIG_SHARD:-1}/${JIG_SHARDS:-1}",
+    "unitShards": "[1, 2, 3]",
+    "build": "npm run build",
+    "buildEnv": "bash scripts/verify/build-env.sh",
+    "lockPeers": "",
+    "live": "bash scripts/lib/ci-live-gate.sh",
+    "liveProfile": "bootstrap",
+    "liveTrigger": "^amplify/",
+    "e2e": "e2e",
+    "liveEvidence": ".verify/live/evidence",
+    "secrets": [],
+    "liveLogs": ".verify/live/logs"
+  },
+  "report": {
+    "prTemplate": ".github/pull_request_template.md",
+    "prTitlePrefix": "Changed:"
+  },
+  "sync": {
+    "overlays": ".jig/overlays"
+  },
+  "design": {
+    "capture": "node scripts/design/capture-round.mjs --install-browsers"
+  },
+  "review": {
+    "cross": {
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "models": [
+        "openai/gpt-6.1-terra",
+        "moonshotai/kimi-k3.1-pro"
+      ],
+      "privacy": "zdr"
+    }
+  },
+  "guard": {
+    "sandbox": {
+      "cli": [
+        "ampx",
+        "@aws-amplify/backend-cli"
+      ],
+      "delete": [
+        "sandbox",
+        "delete"
+      ],
+      "idFlag": "--identifier",
+      "ephemeral": "^(?:anvil[a-z0-9]*|ci[0-9][a-z0-9]*)$",
+      "pool": "^anvilpool[0-9]+$",
+      "poolReset": "LIVE_VERIFY_POOL_RESET=1",
+      "deployScript": "live-verify.sh",
+      "deployVerbs": [
+        "up",
+        "down",
+        "full"
+      ],
+      "poolFlag": "--pool",
+      "idLength": {
+        "max": 15,
+        "keep": 10
+      }
+    }
+  },
+  "board": {
+    "owner": "test-owner",
+    "number": 1,
+    "project": "PVT_test",
+    "statusField": "PVTSSF_test_status",
+    "sizeField": "PVTSSF_test_size",
+    "status": {
+      "Backlog": "00000001",
+      "To discuss / Near future": "00000002",
+      "Scoped": "00000003",
+      "Next cycle": "00000004",
+      "This cycle": "00000005",
+      "In Progress": "00000006",
+      "Ready for live": "00000007",
+      "Live": "00000008"
+    },
+    "size": {
+      "XS": "000000a1",
+      "S": "000000a2",
+      "M": "000000a3",
+      "L": "000000a4",
+      "XL": "000000a5"
+    }
+  }
+}

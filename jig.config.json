@@ -1,0 +1,64 @@
+{
+  "$schema": "./jig/config.schema.json",
+  "ci": {
+    "outputDir": ".github/workflows",
+    "baseBranch": "main",
+    "prBranches": "[main]",
+    "awsRegion": null,
+    "awsEnvironment": null,
+    "nodeVersion": 24,
+    "install": "npm ci --no-audit --no-fund",
+    "installLocked": "npm ci --no-audit --no-fund",
+    "driver": "jig/driver/anvil-orchestrate-ci.sh",
+    "driverLib": "jig/driver/lib",
+    "docsOnly": "^docs/plans/[^/]+\\.md$"
+  },
+  "plan": {
+    "dir": "docs/plans",
+    "maxSteps": 12
+  },
+  "memory": {
+    "dir": "docs/memory"
+  },
+  "verify": {
+    "prepare": "bash scripts/self/prepare.sh jig-prepared.txt",
+    "prepareArtifact": "jig-prepared.txt",
+    "tsc": ["tsconfig.json"],
+    "tscIgnore": [],
+    "static": "npm test -- --shard=${JIG_SHARD:-1}/${JIG_SHARDS:-1}",
+    "unitShards": "[1, 2, 3]",
+    "build": "npm run -s typecheck",
+    "buildEnv": "bash scripts/self/build-env.sh",
+    "lockPeers": "",
+    "live": "bash scripts/self/no-live.sh",
+    "liveProfile": "none",
+    "liveTrigger": "^$",
+    "e2e": "docs/e2e",
+    "liveEvidence": ".jig/live/evidence",
+    "secrets": [],
+    "liveLogs": ".jig/live/logs"
+  },
+  "report": {
+    "prTemplate": null,
+    "prTitlePrefix": "Changed:"
+  },
+  "sync": {
+    "overlays": null
+  },
+  "review": {
+    "cross": null
+  },
+  "guard": {
+    "sandbox": null
+  },
+  "board": null,
+  "reasons": {
+    "ci.awsRegion": "jig's own CI assumes no AWS role: its checks are node and git only.",
+    "ci.awsEnvironment": "no AWS role, so no environment to scope one to.",
+    "report.prTemplate": "jig has no pull request template; the report writes its default body.",
+    "sync.overlays": "jig renders its own defaults for itself.",
+    "review.cross": "no second-opinion model is configured for jig's own runs yet.",
+    "guard.sandbox": "jig deploys nothing, so there is no sandbox for a worker to delete.",
+    "board": "jig's work is tracked on its pull requests, not on a GitHub Projects board."
+  }
+}

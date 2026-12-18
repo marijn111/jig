@@ -1,0 +1,134 @@
+[
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push --force origin anvil/agentic-graph-engineering",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push -f",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push --force-with-lease origin HEAD",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git -C /tmp/x push -uf origin anvil/x",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push origin +HEAD:refs/heads/anvil/x",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git add -A && git commit -qm wip && git push --force-with-lease=anvil/x origin anvil/x",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "bash -c \"git push --force origin dev\"",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push --force-w origin HEAD:refs/heads/m",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "git push --mirror origin",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "OUT=\"$(git push --force 2>&1)\"; echo \"$OUT\"",
+      "description": "fixture"
+    }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "x=$((1<<2))\ngit push -f",
+      "description": "fixture"
+    }
+  }
+]

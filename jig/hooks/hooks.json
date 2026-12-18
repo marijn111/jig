@@ -1,0 +1,52 @@
+{
+  "description": "jig headless gates: a SessionStart CLI version check, the Stop done-gate, the PreToolUse guardrails and the SubagentStop reviewer-verdict artifacts. The gates act only under JIG_HEADLESS=1.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/preflight.mjs\" --quiet --root \"${CLAUDE_PROJECT_DIR}\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/guardrail.mjs\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/dod-stop-gate.mjs\"",
+            "timeout": 1200
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "matcher": "^(jig:)?(code-review|design-review|forge-review|verifier)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/review-artifact.mjs\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

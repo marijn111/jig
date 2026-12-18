@@ -1,0 +1,66 @@
+[
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Write",
+    "tool_input": { "file_path": "$ROOT/jig.config.json", "content": "{}\n" }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Edit",
+    "tool_input": { "file_path": "jig.config.json", "old_string": "\"guard\"", "new_string": "\"unguarded\"" }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "jq 'del(.guard)' jig.config.json > /tmp/c.json && mv /tmp/c.json jig.config.json", "description": "fixture" }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "sed -i '' 's/anvilpool/nothing/' jig.config.json", "description": "fixture" }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT/docs",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "echo '{}' > ../jig.config.json", "description": "fixture" }
+  },
+  {
+    "session_id": "fixture",
+    "transcript_path": "$ROOT/transcript.jsonl",
+    "cwd": "$ROOT",
+    "permission_mode": "bypassPermissions",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": { "command": "rm jig.*.json", "description": "fixture" }
+  },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "cp /tmp/x/jig.config.json .", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "cp -t . /tmp/x/jig.config.json", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "ln -sf /tmp/x/jig.config.json .", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "rsync -a /tmp/x/jig.config.json ./", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "git checkout origin/main -- jig.config.json", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "git checkout HEAD~5 jig.config.json", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "git restore --source=origin/main jig.config.json", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "git rm --cached jig.config.json", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": "git update-index --force-remove jig.config.json", "description": "fixture" } },
+  { "session_id": "fixture", "cwd": "$ROOT", "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": { "file_path": "$ROOT/JIG.CONFIG.JSON", "content": "{}\n" } }
+]

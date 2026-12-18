@@ -1,0 +1,12 @@
+{
+  "name": "jig",
+  "version": "0.2.0",
+  "description": "DoD-driven agentic engineering core: planning and implementation commands, reviewer agents, generic skills, hooks, DoD tooling and CI workflow templates.",
+  "author": {
+    "name": "marijn111",
+    "url": "https://github.com/marijn111"
+  },
+  "homepage": "https://github.com/marijn111/jig",
+  "repository": "https://github.com/marijn111/jig",
+  "license": "MIT"
+}

@@ -1,0 +1,9 @@
+{
+  "session_id": "session-a",
+  "transcript_path": "$ROOT/transcript.jsonl",
+  "cwd": "$ROOT",
+  "permission_mode": "bypassPermissions",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "Step 2 implemented and reviewed.\n\nANVIL_STEP_2_DONE"
+}

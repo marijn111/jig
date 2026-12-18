@@ -1,0 +1,97 @@
+# generated from jig/ci/jig-eval.yml by sync-jig — do not edit
+name: jig-eval
+
+# Trust model: a run executes THIS ref's jig/bin runner, validate-shim, npm install scripts and plugin
+# with CLAUDE_CODE_OAUTH_TOKEN in the run step's environment. The jig-eval label is a spend gate, not a
+# security boundary: read the pull request's diff before you add it. Fork pull requests get no secrets,
+# and the job skips them. Re-running after a push needs the label removed and added again.
+
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        description: "Case name glob, `*` and `?` (blank = every case)"
+        required: false
+        default: ""
+        type: string
+      max_cost_usd:
+        description: "Budget for the whole run, in USD"
+        required: false
+        default: "40"
+        type: string
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jig-eval-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || 'dispatch' }}
+  cancel-in-progress: false
+
+jobs:
+  jig-eval:
+    name: ${{ (github.event_name == 'workflow_dispatch' || (github.event.label.name == 'jig-eval' && github.event.pull_request.head.repo.full_name == github.repository)) && 'jig-eval' || 'jig-eval (not requested)' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.label.name == 'jig-eval' && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: |
+          npm ci --no-audit --no-fund
+
+      - name: Install the sandbox's packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap socat
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo systemctl reload apparmor
+          bwrap --ro-bind / / --unshare-user true
+
+      - name: Install Claude Code CLI (the pinned version)
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.claude' jig/versions.json)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::jig/versions.json claude is not a version: '$version'"; exit 1; }
+          npm i -g "@anthropic-ai/claude-code@$version"
+          claude --version
+
+      - name: Run the evals
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CASE: ${{ inputs.case }}
+          MAX_COST_USD: ${{ inputs.max_cost_usd || '40' }}
+          RESULTS: ${{ runner.temp }}/jig-eval-results
+        run: |
+          set -euo pipefail
+          model="$(jq -r '.models.implement' jig/versions.json)"
+          judge="$(jq -r '.models.mechanical' jig/versions.json)"
+          args=(--trust-plugin -j 3 --max-cost-usd "$MAX_COST_USD" --results "$RESULTS")
+          if [[ -n "$CASE" ]]; then args+=(--case "$CASE"); fi
+          exec node jig/bin/eval-run.mjs "${args[@]}" -- --model "$model" --judge-model "$judge"
+
+      - name: Summarize
+        if: ${{ always() }}
+        env:
+          RESULTS: ${{ runner.temp }}/jig-eval-results
+        run: |
+          if [[ -f "$RESULTS/summary.md" ]]; then cat "$RESULTS/summary.md" >> "$GITHUB_STEP_SUMMARY"; else echo "No summary was written." >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: jig-eval-results-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/jig-eval-results
+          if-no-files-found: warn
+          retention-days: 30

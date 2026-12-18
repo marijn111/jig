@@ -1,0 +1,21 @@
+{
+  "config": { "rootDir": "/home/runner/work/app/app/e2e" },
+  "suites": [
+    {
+      "title": "smoke.spec.ts",
+      "file": "smoke.spec.ts",
+      "specs": [],
+      "suites": [
+        {
+          "title": "Auth pages — smoke",
+          "file": "smoke.spec.ts",
+          "specs": [
+            { "title": "login page renders", "ok": false, "tests": [{ "projectName": "chromium", "status": "unexpected", "results": [{ "status": "failed" }] }] }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": { "expected": 0, "unexpected": 1, "flaky": 0, "skipped": 0 }
+}

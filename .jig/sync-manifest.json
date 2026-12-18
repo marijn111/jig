@@ -1,0 +1,24 @@
+{
+  "generated": [
+    ".claude/agents/code-review.md",
+    ".claude/agents/design-review.md",
+    ".claude/agents/forge-review.md",
+    ".claude/agents/verifier.md",
+    ".claude/commands/anvil-headless.md",
+    ".claude/commands/anvil.md",
+    ".claude/commands/forge.md",
+    ".claude/commands/gauge.md",
+    ".claude/commands/survey.md",
+    ".claude/skills/code-quality/SKILL.md",
+    ".claude/skills/design-principles/SKILL.md",
+    ".claude/skills/make-skill-template/SKILL.md",
+    ".claude/skills/typescript-patterns/SKILL.md",
+    ".github/workflows/anvil-graph.yml",
+    ".github/workflows/anvil-step.yml",
+    ".github/workflows/decision-relay.yml",
+    ".github/workflows/dod-checks.yml",
+    ".github/workflows/jig-eval.yml",
+    ".github/workflows/live-gate.yml"
+  ],
+  "sha256": {}
+}

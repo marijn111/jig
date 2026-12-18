@@ -380,8 +380,27 @@ describe("guardrail — deny rules", () => {
       ]) expect(checkBash(command, { root, cwd: root })?.rule, command).toBe("vendor-write");
       expect(checkBash("git --work-tree=/tmp/x checkout origin/dev -- jig", { root, cwd: join(root, "src") })?.rule).toBe("vendor-write");
       expect(checkBash("node bin/vendor.mjs update main --root ..", { root, cwd: join(root, "jig") })?.rule).toBe("vendor-write");
+      for (const command of ["node jig/bin/vendor.mjs update main --root /tmp/another-project", "node jig/bin/vendor.mjs update v1 --root /tmp/e --root ."]) {
+        expect(checkBash(command, { root, cwd: root })?.rule, command).toBe("vendor-write");
+      }
       expect(checkBash("cd .github && git --work-tree=.. checkout origin/dev -- workflows/ci.yml", { root, cwd: root })?.rule).toBe("workflow-write");
       expect(checkBash("git -C .claude --work-tree=.. checkout origin/dev -- settings.json", { root, cwd: root })?.rule).toBe("settings-write");
+    });
+
+    it("vendor-write: in jig's own repository, also denies running its root bin/vendor.mjs update, and only there", () => {
+      const own = makeRoot({ "jig.lock.json": "{}\n", "jig/bin/vendor.mjs": "x\n", "bin/vendor.mjs": "x\n", "package.json": '{ "name": "jig" }\n' });
+      for (const command of ["node bin/vendor.mjs update v0.3.0", "node ./bin/vendor.mjs update v0.3.0 --root .", "cd bin && node vendor.mjs update main"]) {
+        expect(checkBash(command, { root: own, cwd: own })?.rule, command).toBe("vendor-write");
+      }
+      expect(checkBash("node bin/vendor.mjs check", { root: own, cwd: own })).toBeNull();
+      for (const command of [`node ${own}/bin/vendor.mjs update v1 --root /tmp/scratch-host`, 'node "$PWD/bin/vendor.mjs" update v1', "node $(pwd)/bin/vendor.mjs update v1"]) {
+        expect(checkBash(command, { root: own, cwd: own })?.rule, command).toBe("vendor-write");
+      }
+      expect(checkBash('node bin/vendor.mjs update v1 --root "$PWD"', { root: own, cwd: own })?.rule).toBe("vendor-write");
+      expect(checkBash("node bin/vendor.mjs update v1 --root ../other", { root: own, cwd: own })?.rule).toBe("vendor-write");
+      expect(checkBash(`node bin/vendor.mjs update v1 --root ${own}`, { root: own, cwd: own })?.rule).toBe("vendor-write");
+      const other = makeRoot({ "jig.lock.json": "{}\n", "jig/bin/vendor.mjs": "x\n", "bin/vendor.mjs": "x\n", "package.json": '{ "name": "shop" }\n' });
+      expect(checkBash("node bin/vendor.mjs update main", { root: other, cwd: other })).toBeNull();
     });
 
     it("vendor-write: with a lock, denies a write to jig.lock.json itself", () => {

@@ -13,8 +13,17 @@ export const CHECKOUT = realpathSync(execFileSync("git", ["-C", JIG, "rev-parse"
 
 const NOT_PLUGIN = new Set(["__tests__", "node_modules", ".git", ".github"]);
 
-/** A `cpSync` filter that keeps the jig repository's own tests, install, history and CI out of a copy of the plugin. */
-export const pluginFile = (src: string) => !relative(JIG, src).split(sep).some(segment => NOT_PLUGIN.has(segment));
+const listedExcludes: unknown = JSON.parse(readFileSync(join(JIG, "package.json"), "utf8")).vendorExclude;
+const NOT_SHIPPED = new Set<string>(Array.isArray(listedExcludes) ? listedExcludes : []);
+
+/**
+ * A `cpSync` filter that keeps the jig repository's own tests, install, history and CI out of a copy of the plugin,
+ * and the top-level names its package.json keeps out of a pinned copy (`vendorExclude`).
+ */
+export const pluginFile = (src: string) => {
+  const segments = relative(JIG, src).split(sep);
+  return !NOT_SHIPPED.has(segments[0]) && !segments.some(segment => NOT_PLUGIN.has(segment));
+};
 
 export const hostConfig = () => JSON.parse(readFileSync(join(HOST, "jig.config.json"), "utf8"));
 

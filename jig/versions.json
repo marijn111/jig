@@ -1,0 +1,16 @@
+{
+  "claude": "2.1.293",
+  "models": {
+    "plan": "claude-fable-5-1",
+    "implement": "claude-opus-5-5",
+    "review": "claude-opus-5-5",
+    "reviewAlt": "claude-sonnet-5-5",
+    "mechanical": "claude-haiku-4-5-20251001",
+    "fallback": "claude-sonnet-5-5"
+  },
+  "effort": {
+    "implement": "high",
+    "review": "xhigh"
+  },
+  "autoCompactWindow": 1000000
+}

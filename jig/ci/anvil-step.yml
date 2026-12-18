@@ -1,0 +1,313 @@
+name: anvil-step
+
+# One plan step as a headless worker, called once per matrix leg by anvil-graph.yml. The jobs are split by
+# trust. `worker` holds a read-only token, no id-token and no persisted credentials: it checks out the commit
+# its wave starts from, takes the prepared file from the caller's prepare artifact, runs the orchestrator in
+# single-step mode on anvil/<slug>-s<N> without pushing (fragments unfolded, heading unstamped), and uploads
+# the branch as a bundle and the run's records for integrate. `push` holds the write token and runs no
+# repository code: it pushes that bundle to anvil/<slug>-s<N> only, whatever the worker's outcome, so a
+# blocked step's work is kept. When origin already has the worker branch (an earlier attempt), the wave's
+# start is merged into it first, so the retry keeps its work and sees every integrated step. The
+# orchestrator, its libraries, the preflight and the CLI version come from the run's pinned commit of
+# origin/<ci.baseBranch>, and the orchestrator pins its own jig/bin (the termination check) from
+# origin/<ci.baseBranch> as this checkout fetched it, so a worker branch cannot change the driver that
+# judges it; the session's jig hooks run from that pin too (JIG_HOOK_ROOT). When review.cross is set, `cross-review` holds
+# JIG_CROSS_REVIEW_KEY and never checks the worker's branch out: after a worker passed, it asks models from
+# another family about the step's diff with jig/bin and jig.config.json from the pinned commit, and uploads
+# what they added as anvil-step-<N>-cross; it never changes the step's outcome, but the wave's integrate
+# waits for it (15 minutes at most). No concurrency group: the caller's matrix and max-parallel throttle it.
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        description: "Plan doc path"
+        required: true
+        type: string
+      step:
+        description: "The step this worker runs"
+        required: true
+        type: number
+      base:
+        description: "The branch the run's PR targets; merged before the step"
+        required: true
+        type: string
+      branch:
+        description: "The worker branch, anvil/<slug>-s<N>"
+        required: true
+        type: string
+      start_ref:
+        description: "The commit the wave starts from: anvil/<slug>, or the base on wave 1"
+        required: true
+        type: string
+      prepared:
+        description: "The artifact holding the prepared checkout ({{config.verify.prepareArtifact}})"
+        required: true
+        type: string
+      jig_sha:
+        description: "The commit of origin/{{config.ci.baseBranch}} the run pins the orchestrator and jig/bin from"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  worker:
+    name: worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      ANVIL_BASE_BRANCH: ${{ inputs.base }}
+    steps:
+      - name: Checkout the wave's start (every branch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.start_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pin the orchestrator and jig/bin
+        id: driver
+        env:
+          JIG_SHA: ${{ inputs.jig_sha }}
+          DRIVER_FILE: {{config.ci.driver}}
+          DRIVER_LIB: {{config.ci.driverLib}}
+        run: |
+          set -euo pipefail
+          [[ "$JIG_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::jig_sha must be a commit id, got '$JIG_SHA'"; exit 1; }
+          git cat-file -e "$JIG_SHA:jig/bin/step-gate.mjs" 2>/dev/null \
+            || { echo "::error::$JIG_SHA (origin/{{config.ci.baseBranch}}) carries no jig/bin/step-gate.mjs; the graph runs only once the base carries the jig core"; exit 1; }
+          dir="$RUNNER_TEMP/driver"
+          mkdir -p "$dir" "$RUNNER_TEMP/pin"
+          git archive "$JIG_SHA" -- "$DRIVER_FILE" "$DRIVER_LIB" | tar -x -C "$dir"
+          git archive "$JIG_SHA" jig/bin jig/versions.json | tar -x -C "$RUNNER_TEMP/pin"
+          echo "Orchestrator and jig/bin pinned from $JIG_SHA"
+          echo "driver=$dir/$DRIVER_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Download the prepared checkout
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.prepared }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "{{config.ci.nodeVersion}}"
+
+      - name: Install dependencies
+        run: |
+          {{config.ci.install}}
+          git checkout -- package-lock.json 2>/dev/null || true
+
+      - name: Install Claude Code CLI (the pinned version)
+        run: |
+          set -euo pipefail
+          JIG_CLAUDE_VERSION="$(jq -r '.claude' "$RUNNER_TEMP/pin/jig/versions.json")"
+          [[ "$JIG_CLAUDE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::jig/versions.json claude is not a version: '$JIG_CLAUDE_VERSION'"; exit 1; }
+          echo "JIG_CLAUDE_VERSION=$JIG_CLAUDE_VERSION" >> "$GITHUB_ENV"
+          npm i -g "@anthropic-ai/claude-code@$JIG_CLAUDE_VERSION"
+
+      - name: Bring an earlier attempt's branch up to the wave's start
+        env:
+          BRANCH: ${{ inputs.branch }}
+          START: ${{ inputs.start_ref }}
+          JIG_SHA: ${{ inputs.jig_sha }}
+        run: |
+          set -euo pipefail
+          attrs="$(git rev-parse --git-path info/attributes)"
+          mkdir -p "$(dirname "$attrs")"
+          grep -qxF '.claude/agent-memory/** merge=union' "$attrs" 2>/dev/null || echo '.claude/agent-memory/** merge=union' >> "$attrs"
+          union_bin="${RUNNER_TEMP:-}/pin/jig/bin/memory-union.mjs"
+          line=""
+          why="the pinned jig/bin has no memory-union.mjs"
+          if [[ -n "${RUNNER_TEMP:-}" && -f "$union_bin" ]]; then
+            rc=0
+            line="$(node "$union_bin" --ref "$JIG_SHA")" || { rc=$?; line=""; }
+            why="memory-union.mjs exit $rc printed no line"
+          fi
+          if [[ "$line" =~ ^[^[:space:]]+/\*\*\ merge=union$ ]]; then
+            grep -qxF -- "$line" "$attrs" 2>/dev/null || printf '%s\n' "$line" >> "$attrs"
+            echo "Union: $line (memory.dir at ${JIG_SHA:0:12})"
+          else
+            echo "Union: no memory directory ($why)"
+          fi
+          git rev-parse -q --verify "refs/remotes/origin/$BRANCH" >/dev/null || exit 0
+          git config user.name >/dev/null || git config user.name "anvil-loop[bot]"
+          git config user.email >/dev/null || git config user.email "anvil-loop@users.noreply.github.com"
+          git checkout -q -B "$BRANCH" "refs/remotes/origin/$BRANCH"
+          attr_source="${JIG_SHA:-$(git hash-object -t tree /dev/null)}"
+          if ! git --no-replace-objects --attr-source="$attr_source" -c core.attributesFile=/dev/null -c merge.default=text -c core.hooksPath=/dev/null merge --no-edit -q "$START"; then
+            git merge --abort || true
+            echo "::error::$BRANCH (an earlier attempt) conflicts with the wave's start $START; merge it by hand with git --no-replace-objects --attr-source=$attr_source -c core.attributesFile=/dev/null -c merge.default=text merge $START, or delete it, then re-dispatch"
+            exit 1
+          fi
+
+      - name: Check the configured base
+        run: |
+          set -euo pipefail
+          configured="$(jq -r '.ci.baseBranch // empty' jig.config.json 2>/dev/null || true)"
+          [[ "$configured" == "{{config.ci.baseBranch}}" ]] \
+            || { echo "::error::jig.config.json on this checkout names ci.baseBranch '$configured', not '{{config.ci.baseBranch}}'; the orchestrator pins jig/bin from it"; exit 1; }
+
+      - name: Preflight (pinned CLI, headless session loads hooks + anvil-headless)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          JIG_HOOK_ROOT: ${{ runner.temp }}/pin/jig
+        run: node "$RUNNER_TEMP/pin/jig/bin/preflight.mjs" --probe
+
+      - name: Run the step
+        id: run
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          PLAN: ${{ inputs.plan }}
+          STEP: ${{ inputs.step }}
+          BRANCH: ${{ inputs.branch }}
+          DRIVER: ${{ steps.driver.outputs.driver }}
+          ANVIL_JIG_PIN_SHA: ${{ inputs.jig_sha }}
+        run: bash "$DRIVER" --no-push --step "$STEP" --branch "$BRANCH" "$PLAN"
+
+      - name: Bundle the worker branch
+        if: ${{ always() && steps.run.outcome != 'skipped' }}
+        env:
+          BRANCH: ${{ inputs.branch }}
+          START: ${{ inputs.start_ref }}
+          TIP: ${{ steps.run.outputs.tip }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/worker"
+          TIP="${TIP:-}"
+          if [[ -n "$TIP" ]]; then
+            [[ "$TIP" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { echo "::error::the driver reported '$TIP' as $BRANCH's guarded tip"; exit 1; }
+            git --no-replace-objects update-ref "refs/heads/$BRANCH" "$TIP"
+          fi
+          head="$(git --no-replace-objects rev-parse -q --verify "refs/heads/$BRANCH^{commit}" || true)"
+          if [[ -z "$head" || "$head" == "$START" ]]; then
+            echo "::warning::$BRANCH has no commit past the wave's start; nothing to push"
+            exit 0
+          fi
+          git --no-replace-objects bundle create "$RUNNER_TEMP/worker/worker.bundle" "$START..refs/heads/$BRANCH"
+
+      - name: Upload the worker branch
+        if: ${{ always() && steps.run.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: anvil-worker-${{ inputs.step }}
+          path: ${{ runner.temp }}/worker/worker.bundle
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+      - name: Upload the step's records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anvil-step-${{ inputs.step }}
+          include-hidden-files: true
+          path: .anvil-runs/**
+          if-no-files-found: ignore
+          overwrite: true
+
+  push:
+    name: push
+    needs: worker
+    if: ${{ always() && needs.worker.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the wave's start
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.start_ref }}
+          fetch-depth: 0
+
+      - name: Download the worker branch
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: anvil-worker-${{ inputs.step }}
+          path: ${{ runner.temp }}/worker
+
+      - name: Push the worker branch
+        env:
+          BRANCH: ${{ inputs.branch }}
+          WORKER: ${{ needs.worker.result }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/worker/worker.bundle"
+          if [[ ! -s "$bundle" ]]; then
+            [[ "$WORKER" != success ]] || { echo "::error::the worker succeeded but left no bundle of $BRANCH"; exit 1; }
+            echo "No bundle for $BRANCH; nothing to push"
+            exit 0
+          fi
+          git -c core.hooksPath=/dev/null fetch -q "$bundle" "+refs/heads/$BRANCH:refs/remotes/worker/$BRANCH"
+          git -c core.hooksPath=/dev/null push origin "refs/remotes/worker/$BRANCH:refs/heads/$BRANCH"
+
+  # {{#if config.review.cross}}
+  cross-review:
+    name: cross-review
+    needs: worker
+    if: ${{ needs.worker.result == 'success' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the wave's start
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.start_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the worker branch
+        uses: actions/download-artifact@v4
+        with:
+          name: anvil-worker-${{ inputs.step }}
+          path: ${{ runner.temp }}/worker
+
+      - name: Download the step's records
+        uses: actions/download-artifact@v4
+        with:
+          name: anvil-step-${{ inputs.step }}
+          path: ${{ runner.temp }}/records
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "{{config.ci.nodeVersion}}"
+
+      - name: Ask models outside the implementing family (advisory; runs no code from the worker's branch)
+        env:
+          JIG_CROSS_REVIEW_KEY: ${{ secrets.JIG_CROSS_REVIEW_KEY }}
+          JIG_SHA: ${{ inputs.jig_sha }}
+          PLAN: ${{ inputs.plan }}
+          STEP: ${{ inputs.step }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          [[ "$JIG_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::jig_sha must be a commit id, got '$JIG_SHA'"; exit 1; }
+          start="$(git rev-parse HEAD)"
+          mkdir -p "$RUNNER_TEMP/pin" "$RUNNER_TEMP/cross"
+          git archive "$JIG_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
+          git show "$JIG_SHA:jig.config.json" > "$RUNNER_TEMP/pin/jig.config.json"
+          git -c core.hooksPath=/dev/null fetch -q "$RUNNER_TEMP/worker/worker.bundle" "+refs/heads/$BRANCH:refs/remotes/worker/$BRANCH"
+          node "$RUNNER_TEMP/pin/jig/bin/cross-review.mjs" --plan "$PLAN" --step "$STEP" --records "$RUNNER_TEMP/records" \
+            --config "$RUNNER_TEMP/pin/jig.config.json" --start "$start" --head "refs/remotes/worker/$BRANCH" \
+            --out-dir "$RUNNER_TEMP/cross" > "$RUNNER_TEMP/cross.json"
+          jq -r 'if . == null then "review.cross is unset in the base the run pins" elif .status == "ran" then "added: \(.added.new_findings) new finding(s), \(.added.new_blockers) new blocker(s), \(.added.disputed) disputed — " + ([.models[] | .model + " " + (if .error then "error: " + .error else .verdict end)] | join("; ")) else "\(.status): \(.reason)" end' "$RUNNER_TEMP/cross.json"
+
+      - name: Upload the cross-model review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anvil-step-${{ inputs.step }}-cross
+          path: ${{ runner.temp }}/cross/**
+          if-no-files-found: ignore
+          overwrite: true
+  # {{/if}}
