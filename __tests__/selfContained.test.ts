@@ -343,7 +343,7 @@ describe("jig/bin, jig/hooks, jig/cloud and jig/driver reach project paths only 
 
 describe("jig/ci templates reach project paths only through {{config.*}} tokens", () => {
   it("covers every template", () => {
-    expect(templateFiles.map(f => f.replace(`${TEMPLATES}/`, "")).sort()).toEqual(["anvil-graph.yml", "anvil-step.yml", "decision-relay.yml", "dod-checks.yml", "jig-eval.yml", "live-gate.yml"]);
+    expect(templateFiles.map(f => f.replace(`${TEMPLATES}/`, "")).sort()).toEqual(["anvil-graph.yml", "anvil-step.yml", "decision-relay.yml", "dod-checks.yml", "jig-eval.yml", "live-gate.yml", "plan-merged.yml"]);
   });
 
   it("uses only config tokens, each naming a key config-check knows", () => {
