@@ -2,8 +2,8 @@
 /**
  * Integrates one wave of step workers into the plan's integration branch — zero dependencies, node built-ins only.
  *
- *   node jig/bin/integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--wave W]
- *     [--branch anvil/<slug>] [--remote origin] [--merge-base <branch>] [--no-fetch] [--no-grade]
+ *   node jig/bin/integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--logs <dir>]
+ *     [--retry] [--wave W] [--branch anvil/<slug>] [--remote origin] [--merge-base <branch>] [--no-fetch] [--no-grade]
  *     [--date YYYY-MM-DD] [--root <dir>] [--format=json|text|verdict]
  *   node jig/bin/integrate.mjs grade --plan <rel> [--root <dir>]
  *   node jig/bin/integrate.mjs escalate --plan <rel> --grade <file.json> --grade-result <conclusion> [--steps <a,…>]
@@ -22,9 +22,13 @@
  *   merged     `<remote>/anvil/<slug>-s<N>` (fetched first, unless --no-fetch) merged with --no-ff. Conflicts on
  *              regular files under `.claude/agent-memory/` (reviewer memory every worker appends to), or under the
  *              `memory.dir` that `jig.config.json` names at `<remote>/<merge-base>` (memory-union.mjs; without
- *              --merge-base, reviewer memory only), resolve as the union of both sides; any other conflict, or a
- *              symlink there, aborts that merge and escalates
- *              with the conflicting paths. A merge that changes the plan's Definition of Done, Escalations,
+ *              --merge-base, reviewer memory only), resolve as the union of both sides. When every other conflicted
+ *              path is additions-only (`additionsResolution`: a text file with a base that is not protected,
+ *              generated, the plan, JSON or a lockfile, and that conflict-class.mjs classes ADDITIONS), each is
+ *              written as the union conflict-class.mjs built from the blocks it classed, and named in the merge
+ *              commit, the step's `resolved: "additions"` and `paths`, and the report's notes; never in the merge
+ *              of --merge-base. Any other conflict, or a symlink there, aborts that merge and
+ *              escalates with the conflicting paths. A merge that changes the plan's Definition of Done, Escalations,
  *              Residuals or Autonomous Decisions chapters, which headings carry ✅ DONE, or any step's heading,
  *              `Depends on` or `**Files**` text (or adds a step-heading lookalike), is undone and escalated. The
  *              next step is still tried.
@@ -42,10 +46,18 @@
  * answered or not (a retried worker restarts from the branch that still carries its answered question), and is
  * refused as unfoldable when a line of it is not an open entry with options for that step, or when an entry's optional
  * `· see: <path>` is not a plain repo-relative path to a regular file in the merged tree (for a step that did not
- * succeed, in its worker's branch). The fold and escalation commits are written from the text
+ * succeed, in its worker's branch). A step that did not succeed is classed by failure-class.mjs from its conclusion,
+ * its record, its branch's escalations.md fragment (open questions, or one that cannot be asked), whether --records
+ * holds an `anvil-step-<N>` artifact, and `<logs>/step-<N>.log` (its worker job's log): a `limited` step escalates
+ * with the reset time its record names, a `real` one's did-not-finish escalation is `kind: question`, and an `infra`
+ * (its runner shut down) or `unknown` one's is `kind: infra`. With --retry, when every step that did not succeed is
+ * `infra` and nothing else escalated or asked, those escalations are dropped: what finished is merged, folded and
+ * stamped, nothing is graded or asked, and the verdict is RETRY with the steps in `retry`. --retry needs --records;
+ * an artifact path that cannot be read counts as an artifact, and a worker branch whose fetch failed without the
+ * remote saying it has none is never `infra`. The fold and escalation commits are written from the text
  * computed here through a private index; the merges use the shared index, which only git touches in this mode.
  * Nothing is pushed. Prints a JSON report (default), one line per step (`text`), or the verdict: INTEGRATED when
- * every step merged and folded and no DoD line is red, ESCALATED otherwise.
+ * every step merged and folded and no DoD line is red, RETRY as above, ESCALATED otherwise.
  *
  * `grade` prints that grade as JSON (`{ verdict, lines }`) for the checkout, so the job that runs the merged code
  * holds no write token, and exits 1 on DOD_RED, so the job's conclusion carries the verdict as well. `escalate`
@@ -55,7 +67,7 @@
  * readable grade and no red line escalates nothing.
  *
  * Exit codes: 0 INTEGRATED (escalate: nothing to escalate; grade: not red), 1 ESCALATED (grade: DOD_RED), 2 usage,
- * git or read error.
+ * git or read error, 3 RETRY.
  */
 
 import { spawnSync } from "node:child_process";
@@ -63,13 +75,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { MEMORY_DIR_REFUSED } from "./config-check.mjs";
+import { additionsUnion } from "./conflict-class.mjs";
 import { slugOf } from "./dod-stop-gate.mjs";
 import { collectLines, gradePlan } from "./dod-run.mjs";
+import { failureClass, readLog } from "./failure-class.mjs";
 import { FRAGMENT_KINDS, appendToChapter, changedChapters, foldFragments, fragmentDir, fragmentProblem, rerouteResiduals, stampedSteps } from "./fragments.mjs";
 import { parseEscalations } from "./decide.mjs";
 import { integrationBranch, workerBranch } from "./graph.mjs";
+import { protectedRule } from "./guardrail.mjs";
 import { attrSourceArgs, readMemoryDir, underDir } from "./memory-union.mjs";
 import { parsePlan } from "./plan-lint.mjs";
+import { isGenerated } from "./sync-jig.mjs";
 
 export const UNION_PATHS = /^\.claude\/agent-memory\//;
 export const MAX_GRADE_ESCALATIONS = 20;
@@ -78,6 +95,8 @@ const FORMATS = ["json", "text", "verdict"];
 const ESCALATIONS = FRAGMENT_KINDS.find(k => k.key === "escalations");
 const RED = new Set(["RED", "INVALID"]);
 const REGULAR = new Set(["100644", "100755"]);
+const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "go.sum", "bun.lockb"]);
+const TEXT_MERGE = new Set(["unspecified", "set", "text"]);
 
 function git(root, args, { input, env } = {}) {
   const res = spawnSync("git", ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", ...args], { cwd: root, encoding: "utf8", input, env: env ? { ...process.env, ...env } : undefined, maxBuffer: 1 << 28 });
@@ -181,9 +200,13 @@ function unionResolve(root, file, stages) {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
-  if (merged === null) return false;
+  return merged !== null && stageText(root, file, stages, merged);
+}
+
+/** Stages `text` as the resolution of an unmerged path, in our side's mode, and checks it out; false when it cannot. */
+function stageText(root, file, stages, text) {
   const mode = (stages.find(s => s.stage === 2) ?? stages.find(s => s.stage === 3)).mode;
-  const sha = git(root, ["hash-object", "-w", "--stdin"], { input: merged });
+  const sha = git(root, ["hash-object", "-w", "--stdin"], { input: text });
   if (sha.code !== 0) return false;
   if (git(root, ["update-index", "--cacheinfo", `${mode},${sha.out},${file}`]).code !== 0) return false;
   return git(root, ["checkout", "--", file]).code === 0;
@@ -204,24 +227,81 @@ export function mergedAttributes(root, pre, attrTree) {
   return { files: diff.raw.split("\0").filter(isAttributes).filter(f => entry("HEAD", f) !== entry(attrTree, f)) };
 }
 
-/** `{ status: "merged", union? }` or `{ status: "conflict", paths, reason }` for merging `ref` into HEAD, attributes from `attrTree`. */
-export function mergeStep(root, ref, message, idArgs = identity(root), { memoryDir = null, attrTree = null } = {}) {
+/** A blob's bytes, or null when it cannot be read. */
+function blobBytes(root, sha) {
+  const res = spawnSync("git", ["--no-replace-objects", "cat-file", "blob", sha], { cwd: root, maxBuffer: 1 << 28 });
+  return res.status === 0 ? res.stdout : null;
+}
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const isUtf8 = bytes => {
+  try {
+    UTF8.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** True when `file`'s `merge` attribute, read from `tree` (null: the empty tree), is the built-in text merge. */
+function textMerged(root, file, tree) {
+  const attr = git(root, [...attrSourceArgs(root, tree), "check-attr", "-z", "merge", "--", file]);
+  return attr.code === 0 && TEXT_MERGE.has(attr.raw.split("\0")[2]);
+}
+
+/**
+ * The text to resolve an unmerged path with as the union of both sides, or null when it may not be: it needs a base,
+ * all three stages regular files of one mode whose blobs are UTF-8 text with no NUL byte, a `merge` attribute that is
+ * the built-in text merge both in `attrTree` (as the merge read it) and in HEAD, no guardrail protection, no place
+ * under a directory memory union refuses, no generated header, not the plan, not JSON and not a lockfile, and
+ * conflict-class.mjs has to class it ADDITIONS; the text is the union it built from the blocks it classed. Any error
+ * reads as null.
+ */
+export function additionsResolution(root, file, stages, { plan = null, attrTree = null } = {}) {
+  try {
+    const [base, ours, theirs] = [1, 2, 3].map(n => stages.find(s => s.stage === n));
+    if (!base || !ours || !theirs || stages.length !== 3) return null;
+    if (!REGULAR.has(base.mode) || ours.mode !== base.mode || theirs.mode !== base.mode) return null;
+    if ((plan !== null && file === path.posix.normalize(plan)) || protectedRule(file, { root }) || MEMORY_DIR_REFUSED.test(file)) return null;
+    const name = path.posix.basename(file).toLowerCase();
+    if (name.endsWith(".json") || name.endsWith(".lock") || LOCKFILES.has(name)) return null;
+    const head = git(root, ["rev-parse", "-q", "--verify", "HEAD^{commit}"]).out;
+    if (!head || !textMerged(root, file, attrTree) || !textMerged(root, file, head)) return null;
+    const bytes = [base, ours, theirs].map(s => blobBytes(root, s.sha));
+    if (bytes.some(b => b === null || b.includes(0) || !isUtf8(b) || isGenerated(b.toString("utf8")))) return null;
+    return additionsUnion({ base: bytes[0], ours: bytes[1], theirs: bytes[2] });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `{ status: "merged", union?, resolved?, paths? }` or `{ status: "conflict", paths, reason }` for merging `ref` into
+ * HEAD, attributes from `attrTree`. With `additions` (`{ plan }`, worker merges only), a conflict left after the
+ * memory union is resolved with `additionsResolution` when every path left has one, and the merge commit and the
+ * result (`resolved: "additions"`, `paths`) name those paths. Throws when a stopped merge cannot be undone.
+ */
+export function mergeStep(root, ref, message, idArgs = identity(root), { memoryDir = null, attrTree = null, additions = /** @type {{ plan: string | null } | null} */ (null) } = {}) {
   const merge = git(root, [...attrSourceArgs(root, attrTree), ...idArgs, "merge", "--no-ff", "--no-edit", "-m", message, ref]);
   if (merge.code === 0) return { status: "merged" };
   const unmerged = unmergedEntries(root);
   const unions = f => UNION_PATHS.test(f) || underDir(memoryDir, f);
   const blocking = [...unmerged].filter(([f, stages]) => !unions(f) || !unionResolve(root, f, stages)).map(([f]) => f);
-  if (unmerged.size && !blocking.length) {
-    const commit = git(root, [...idArgs, "commit", "-q", "--no-verify", "-m", message]);
-    if (commit.code === 0) return { status: "merged", union: [...unmerged.keys()] };
+  const texts = additions && blocking.length ? blocking.map(f => additionsResolution(root, f, unmerged.get(f), { plan: additions.plan, attrTree })) : [];
+  const resolved = texts.length && texts.every(t => t !== null) && blocking.every((f, i) => stageText(root, f, unmerged.get(f), texts[i])) ? blocking : [];
+  if (unmerged.size && (!blocking.length || resolved.length)) {
+    const named = resolved.map(p => clean(p, 120));
+    const commit = git(root, [...idArgs, "commit", "-q", "--no-verify", "-m", named.length ? `${message}\n\nUnion-merged the additions-only conflicts in ${named.join(", ")}.` : message]);
+    const union = [...unmerged.keys()].filter(f => !resolved.includes(f));
+    if (commit.code === 0) return { status: "merged", ...(union.length ? { union } : {}), ...(named.length ? { resolved: "additions", paths: named } : {}) };
   }
-  git(root, ["merge", "--abort"]);
+  if (git(root, ["merge", "--abort"]).code !== 0 && git(root, ["reset", "-q", "--hard", "HEAD"]).code !== 0) throw new Error(`cannot undo the stopped merge of ${ref}: git merge --abort and git reset --hard HEAD failed`);
   const paths = blocking.map(p => clean(p, 120));
   return { status: "conflict", paths, reason: paths.length ? `conflicts in ${paths.join(", ")}` : clean(merge.err || merge.out, 300) || "the merge failed" };
 }
 
-export function escalationEntry(step, question, options, fallback, consequence, see) {
-  return `- **(Step ${step})** ${question} · options: ${options.join("; ")} · default: ${fallback} · consequence: ${consequence}${see ? ` · see: ${see}` : ""} · status: open`;
+export function escalationEntry(step, question, options, fallback, consequence, see, kind) {
+  return `- **(Step ${step})** ${question} · options: ${options.join("; ")} · default: ${fallback} · consequence: ${consequence}${kind ? ` · kind: ${kind}` : ""}${see ? ` · see: ${see}` : ""} · status: open`;
 }
 
 export function seePathProblem(see) {
@@ -274,7 +354,7 @@ export function escalationFragment(body, planText, step, exists = () => false) {
       const why = seePathProblem(e.see) ?? (exists(e.see) ? null : "names no file in the repository");
       if (why) return fail(`the entry on escalations.md line ${e.start} has see: ${clean(e.see, 120)}, which ${why}`);
     }
-    entries.push({ question: questionKey(e.question), options: e.options.map(o => `${o.letter} — ${clean(o.text, 300)}`), fallback: e.options.some(o => o.letter === e.default) ? e.default : e.options[0].letter, consequence: clean(e.consequence ?? "the step stays undone", 300), ...(e.see === null ? {} : { see: e.see }) });
+    entries.push({ question: questionKey(e.question), options: e.options.map(o => `${o.letter} — ${clean(o.text, 300)}`), fallback: e.options.some(o => o.letter === e.default) ? e.default : e.options[0].letter, consequence: clean(e.consequence ?? "the step stays undone", 300), ...(e.kind === undefined ? {} : { kind: e.kind }), ...(e.see === null ? {} : { see: e.see }) });
   }
   if (entries.length > MAX_WORKER_ESCALATIONS) return fail(`escalations.md holds ${entries.length} open questions; at most ${MAX_WORKER_ESCALATIONS} are asked at once`);
   return { entries, problem: null };
@@ -287,7 +367,7 @@ export function escalationFragment(body, planText, step, exists = () => false) {
  */
 export function checkedEscalations(body, planText, step, exists) {
   const { entries, problem } = escalationFragment(body, planText, step, exists);
-  const lines = problem ? [] : entries.map(e => escalationEntry(step, e.question, e.options, e.fallback, e.consequence, e.see));
+  const lines = problem ? [] : entries.map(e => escalationEntry(step, e.question, e.options, e.fallback, e.consequence, e.see, "question"));
   return { body: lines.map(l => `${l}\n`).join(""), entries: lines, problem };
 }
 
@@ -301,7 +381,7 @@ export function workerEscalations(root, { ref, plan, step, known, why }) {
   if (!file) return { asked: [], problem: null };
   if (!REGULAR.has(file.mode)) return { asked: [], problem: "escalations.md is not a regular file" };
   const { entries, problem } = escalationFragment(file.text, known, step, isTreeFile(root, ref));
-  return { asked: entries.map(e => escalationEntry(step, `${e.question} (The worker stopped: ${clean(why, 200)}.)`, e.options, e.fallback, e.consequence, e.see)), problem };
+  return { asked: entries.map(e => escalationEntry(step, `${e.question} (The worker stopped: ${clean(why, 200)}.)`, e.options, e.fallback, e.consequence, e.see, "question")), problem };
 }
 
 /** `{ mode, text }` of `rel` in the tree of `rev`, or null when no blob sits there. */
@@ -406,10 +486,10 @@ export function gradeEscalations(grade, { owner, waveName, branch, redispatch })
     const line = Number.isInteger(l.line) ? l.line : "?";
     return escalationEntry(step, `After ${waveName} was integrated, DoD line ${line} is ${l.status} (${clean(l.kind ?? "?", 20)}: \`${clean(l.command ?? l.expected ?? "")}\`; got: ${clean(l.got, 160)}).`,
       [`A — fix it on ${branch}, then dispatch the next wave`, `B — revert the merge that broke it and the stamp commit after it on ${branch}, then ${redispatch}`],
-      "A", `the run stops after ${waveName} until the line is green`);
+      "A", `the run stops after ${waveName} until the line is green`, null, "dod-red");
   });
   if (lines.length > MAX_GRADE_ESCALATIONS) {
-    entries.push(escalationEntry(owner, `${lines.length - MAX_GRADE_ESCALATIONS} more DoD lines are red after ${waveName}.`, [`A — grade ${branch} with dod-run and fix them`], "A", "the run stops until they are green"));
+    entries.push(escalationEntry(owner, `${lines.length - MAX_GRADE_ESCALATIONS} more DoD lines are red after ${waveName}.`, [`A — grade ${branch} with dod-run and fix them`], "A", "the run stops until they are green", null, "dod-red"));
   }
   return entries;
 }
@@ -425,15 +505,46 @@ function requireBranch(root, branch, plan) {
   if (!treeFile(root, "HEAD", plan)) throw new Error(`${plan} not found`);
 }
 
+/** True when the records hold anything at `anvil-step-<N>`, the step's artifact, or cannot be read for it. */
+function hasArtifact(records, step) {
+  if (!records) return false;
+  try {
+    fs.lstatSync(path.join(records, `anvil-step-${step}`));
+    return true;
+  } catch (e) {
+    return e?.code !== "ENOENT";
+  }
+}
+
+/** The text of `<logs>/step-<N>.log`, or null when it is not a regular file reached through no symbolic link. */
+function stepLog(logs, step) {
+  if (!logs) return null;
+  const file = path.join(logs, `step-${step}.log`);
+  return isPlainFileUnder(logs, file) ? readLog(file) : null;
+}
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+/** The escalation for a step whose worker stopped at a usage limit, with the reset its record names. */
+export function limitedEntry(step, record, { why, problem = null, waveName, redispatch, branch }) {
+  const t = record?.termination ?? {};
+  const reset = typeof t.reset_at === "string" && ISO_TIME.test(t.reset_at) && !Number.isNaN(Date.parse(t.reset_at)) ? t.reset_at : null;
+  const limit = t.limit === "session" || t.limit === "weekly" ? `${t.limit} ` : "";
+  return escalationEntry(step, `Step ${step} did not finish in ${waveName}: ${why}; its worker hit its ${limit}usage limit, ${reset ? `which resets at ${reset}` : "and the reset time could not be read"}${problem ? `; the question its worker left could not be asked: ${clean(problem)}` : ""}.`,
+    [`A — ${redispatch} ${reset ? `after ${reset}` : "once the limit has reset"}`, `B — run Step ${step} by hand on ${branch}`],
+    "A", `no step that depends on Step ${step} runs until it is done`, null, "infra");
+}
+
 function appendEscalations(text, entries) {
   return entries.reduce((t, entry) => appendToChapter(t, ESCALATIONS, `${entry}\n`), text);
 }
 
 /** Integrates the wave; returns the report. Throws on a usage, git or read error. */
 export async function integrate(opts) {
-  const { root, plan, steps, results, records = null, wave = null, remote = "origin", fetch = true, mergeBase = null, grade = true, date, run, timeoutS } = opts;
+  const { root, plan, steps, results, records = null, logs = null, retry = false, wave = null, remote = "origin", fetch = true, mergeBase = null, grade = true, date, run, timeoutS } = opts;
   const branch = opts.branch ?? integrationBranch(plan);
   const slug = slugOf(plan);
+  if (retry && !records) throw new Error("--retry needs --records, or a step's record and artifact would read as absent");
   requireBranch(root, branch, plan);
   const known = new Set(parsePlan(planAt(root, "HEAD", plan)).steps.map(s => s.n));
   const unknown = steps.filter(n => !known.has(n));
@@ -444,6 +555,7 @@ export async function integrate(opts) {
   const { waveName, redispatch } = waveWords(wave);
   const report = { plan, branch, wave, start, memory: null, steps: [], folded: [], stamped: [], dod: null, escalations: [], asked: [], rerouted: [], notes: [], verdict: "INTEGRATED" };
   const escalate = entry => report.escalations.push(entry);
+  const retryable = [];
 
   let attrTree = null;
   if (!mergeBase) report.notes.push("no --merge-base, so only reviewer memory is unioned");
@@ -458,7 +570,7 @@ export async function integrate(opts) {
     if (report.base.status === "conflict") {
       escalate(escalationEntry(steps[0] ?? 0, `Merging ${remote}/${mergeBase} into ${branch} stopped: ${report.base.reason}.`,
         [`A — merge ${remote}/${mergeBase} into ${branch} by hand, then ${redispatch}`, `B — go on without it; a worker that merged it may be refused for the plan or .gitattributes edits it brings`],
-        "A", `the workers merged ${remote}/${mergeBase} and ${branch} did not`));
+        "A", `the workers merged ${remote}/${mergeBase} and ${branch} did not`, null, "conflict"));
     }
   }
 
@@ -471,27 +583,39 @@ export async function integrate(opts) {
       try {
         record = JSON.parse(fs.readFileSync(found.file, "utf8"));
       } catch {
-        record = { termination: { decision: "unreadable" } };
+        record = null;
       }
+      if (!record || typeof record !== "object" || Array.isArray(record)) record = { termination: { decision: "unreadable" } };
     }
     const why = notSucceeded(step, results, record);
     const ref = `refs/remotes/${remote}/${worker}`;
     if (why) {
-      report.steps.push({ step, status: "failed", reason: why });
-      if (fetch) git(root, ["fetch", "-q", remote, `+refs/heads/${worker}:${ref}`]);
+      const fetched = fetch ? git(root, ["fetch", "-q", remote, `+refs/heads/${worker}:${ref}`]).code === 0 : true;
+      // A worker whose runner died pushed nothing, so its fetch fails; only a remote that answers "no such branch" (exit 2) rules out a question left there.
+      const branchKnown = fetched || git(root, ["ls-remote", "--exit-code", remote, `refs/heads/${worker}`]).code === 2;
       const { asked, problem } = workerEscalations(root, { ref, plan, step, known: planAt(root, "HEAD", plan), why });
+      const artifact = hasArtifact(records, step);
+      const signs = failureClass({ conclusion: results?.[String(step)], record, fragment: asked.length > 0 || problem !== null, artifact, log: stepLog(logs, step) });
+      const cls = signs === "infra" && !branchKnown ? "unknown" : signs;
+      report.steps.push({ step, status: "failed", reason: why, class: cls });
       for (const entry of asked) escalate(entry);
       if (asked.length) continue;
-      escalate(escalationEntry(step, `Step ${step} did not finish in ${waveName}: ${why}${problem ? `; the question its worker left could not be asked: ${clean(problem)}` : ""}.`,
-        [`A — read the worker's run log and its \`anvil-step-${step}\` artifact, then ${redispatch}`, `B — run Step ${step} by hand on ${branch}`],
-        "A", `no step that depends on Step ${step} runs until it is done`));
+      if (cls === "limited") {
+        escalate(limitedEntry(step, record, { why, problem, waveName, redispatch, branch }));
+        continue;
+      }
+      const entry = escalationEntry(step, `Step ${step} did not finish in ${waveName}: ${why}${problem ? `; the question its worker left could not be asked: ${clean(problem)}` : ""}.`,
+        [record || artifact ? `A — read the worker's run log and its \`anvil-step-${step}\` artifact, then ${redispatch}` : `A — read the log of Step ${step}'s worker job (it left no record), then ${redispatch}`, `B — run Step ${step} by hand on ${branch}`],
+        "A", `no step that depends on Step ${step} runs until it is done`, null, cls === "real" ? "question" : "infra");
+      escalate(entry);
+      if (cls === "infra") retryable.push(entry);
       continue;
     }
     const got = fetch ? git(root, ["fetch", "-q", remote, `+refs/heads/${worker}:${ref}`]) : git(root, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
     if (got.code !== 0) {
       const reason = `${worker} is not on ${remote}${got.err ? ` (${clean(got.err)})` : ""}`;
       report.steps.push({ step, status: "failed", reason });
-      escalate(escalationEntry(step, `Step ${step} succeeded, but ${reason}.`, [`A — push ${worker} again, then ${redispatch}`, `B — ${redispatch} to run Step ${step} again`], "A", `Step ${step} stays unmerged`));
+      escalate(escalationEntry(step, `Step ${step} succeeded, but ${reason}.`, [`A — push ${worker} again, then ${redispatch}`, `B — ${redispatch} to run Step ${step} again`], "A", `Step ${step} stays unmerged`, null, "infra"));
       continue;
     }
     if (record?.source === "cloud") {
@@ -502,7 +626,7 @@ export async function integrate(opts) {
         report.steps.push({ step, status: "failed", reason });
         escalate(escalationEntry(step, `Step ${step}'s cloud worker reported DONE, but ${reason}.`,
           [`A — read the session (its URL is in the \`anvil-step-${step}\` artifact) and the commits on ${worker}; reset ${worker} to the head it named, or keep them and stamp Step ${step} by hand, then ${redispatch}`, `B — delete ${worker} and ${redispatch}, so Step ${step} runs again`],
-          "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+          "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "infra"));
         continue;
       }
     }
@@ -519,16 +643,16 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "refused", reason });
       escalate(escalationEntry(step, `Merging ${worker} was refused: ${reason}.`,
         [first, `B — review the attributes change, merge ${worker} into ${branch} by hand, and stamp Step ${step}`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
     const pre = git(root, ["rev-parse", "HEAD"]).out;
-    const merged = mergeStep(root, ref, `integrate: merge ${worker} (Step ${step})`, idArgs, { memoryDir: report.memory, attrTree });
+    const merged = mergeStep(root, ref, `integrate: merge ${worker} (Step ${step})`, idArgs, { memoryDir: report.memory, attrTree, additions: { plan } });
     if (merged.status !== "merged") {
       report.steps.push({ step, status: "conflict", paths: merged.paths, reason: merged.reason });
       escalate(escalationEntry(step, `Merging ${worker} into ${branch} stopped: ${merged.reason}.`,
         [`A — merge ${worker} into ${branch} by hand, resolve the conflict, stamp Step ${step}, then dispatch the next wave`, `B — delete ${worker} and ${redispatch}, so Step ${step} runs again on the integrated tree`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
     const landed = mergedAttributes(root, pre, attrTree);
@@ -538,7 +662,7 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "refused", reason });
       escalate(escalationEntry(step, `Merging ${worker} was undone: ${reason}.`,
         [`A — drop the attributes change from ${worker}, then ${redispatch}`, `B — review the attributes change, merge ${worker} into ${branch} by hand, and stamp Step ${step}`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
     const after = treeFile(root, "HEAD", plan);
@@ -552,10 +676,11 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "refused", reason });
       escalate(escalationEntry(step, `Merging ${worker} was undone: ${reason}.`,
         [`A — drop those plan edits on ${worker}, then ${redispatch}`, `B — merge ${worker} into ${branch} by hand if the edits are wanted, and stamp Step ${step}`],
-        "A", `Step ${step}'s work stays on ${worker}, unmerged`));
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
-    report.steps.push({ step, status: "merged", ...(merged.union ? { union: merged.union } : {}) });
+    report.steps.push({ step, status: "merged", ...(merged.union ? { union: merged.union } : {}), ...(merged.resolved ? { resolved: merged.resolved, paths: merged.paths } : {}) });
+    if (merged.resolved) report.notes.push(`Step ${step}'s additions-only conflicts in ${merged.paths.join(", ")} were union-merged`);
   }
 
   let text = planAt(root, "HEAD", plan);
@@ -575,7 +700,7 @@ export async function integrate(opts) {
       report.steps.find(s => s.step === step).status = "unfolded";
       escalate(escalationEntry(step, `Step ${step} is merged, but its fragments under ${fragmentDir(plan, step)}/ cannot be folded: ${clean(problem)}.`,
         [`A — fix the fragment on ${branch}, fold it with \`node jig/bin/fragments.mjs fold --plan ${plan} --step ${step}\`, and commit`, `B — delete the fragment and stamp Step ${step} by hand`],
-        "A", `Step ${step} stays unstamped, so later waves treat it as not done`));
+        "A", `Step ${step} stays unstamped, so later waves treat it as not done`, null, "infra"));
       continue;
     }
     asking = appendToChapter(asking, ESCALATIONS, fragments.escalations ?? "");
@@ -595,6 +720,16 @@ export async function integrate(opts) {
     if (folded.stamped) report.stamped.push(step);
   }
   commitText(root, { branch, plan, text, remove, idArgs, message: `integrate(${slug}): ${report.stamped.length ? `stamp Step ${report.stamped.join(", Step ")}` : "fold fragments"}` });
+
+  const unfinished = report.steps.filter(s => s.class);
+  if (retry && unfinished.length && unfinished.every(s => s.class === "infra") && !report.asked.length && report.escalations.length === retryable.length) {
+    report.verdict = "RETRY";
+    report.retry = unfinished.map(s => s.step);
+    report.escalations = [];
+    report.notes.push(`the runner of Step ${report.retry.join(", Step ")} shut down; ${waveName} is retried, nothing is graded and nothing is asked`);
+    report.head = git(root, ["rev-parse", "HEAD"]).out;
+    return report;
+  }
 
   if (grade) {
     const sealed = git(root, ["rev-parse", "HEAD"]).out;
@@ -626,7 +761,7 @@ export function escalateGrade({ root, plan, grade, gradeResult, steps = [], wave
   if (!graded || (gradeResult !== "success" && !escalations.length)) {
     escalations.push(escalationEntry(owner, `The DoD grade of ${branch} after ${waveName} did not finish (job: ${clean(gradeResult || "none", 40)}${graded ? "" : "; no readable grade"}).`,
       [`A — read the grade job's log, fix what stopped it, then grade ${branch} with dod-run and dispatch the next wave`, `B — ${redispatch}`],
-      "A", `the run stops after ${waveName} with its DoD ungraded`));
+      "A", `the run stops after ${waveName} with its DoD ungraded`, null, "infra"));
   }
   const report = { plan, branch, wave, grade: graded ? clean(graded.verdict, 40) : null, escalations, verdict: escalations.length ? "ESCALATED" : "INTEGRATED" };
   if (escalations.length) {
@@ -645,6 +780,10 @@ function parseArgs(argv) {
       opts[a === "--no-fetch" ? "fetch" : "grade"] = false;
       continue;
     }
+    if (a === "--retry") {
+      opts.retry = true;
+      continue;
+    }
     if (a.startsWith("--format=")) {
       opts.format = a.slice("--format=".length);
       if (!FORMATS.includes(opts.format)) throw new Error(`unknown format: ${opts.format} (expected ${FORMATS.join("|")})`);
@@ -658,6 +797,7 @@ function parseArgs(argv) {
       opts.steps = [...new Set(value.split(",").map(s => s.trim()).filter(Boolean).map(Number))];
     } else if (a === "--results") opts.results = value;
     else if (a === "--records") opts.records = path.resolve(value);
+    else if (a === "--logs") opts.logs = path.resolve(value);
     else if (a === "--grade") opts.gradeFile = value;
     else if (a === "--grade-result") opts.gradeResult = value;
     else if (a === "--wave") {
@@ -674,7 +814,7 @@ function parseArgs(argv) {
   }
   if (!opts.plan) throw new Error("--plan is required");
   if (cmd === "integrate" && (!opts.steps || !opts.results)) {
-    throw new Error("usage: integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--wave W] [--branch B] [--remote R] [--merge-base <branch>] [--no-fetch] [--no-grade] [--date YYYY-MM-DD] [--root <dir>] [--format=json|text|verdict]");
+    throw new Error("usage: integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--logs <dir>] [--retry] [--wave W] [--branch B] [--remote R] [--merge-base <branch>] [--no-fetch] [--no-grade] [--date YYYY-MM-DD] [--root <dir>] [--format=json|text|verdict]");
   }
   if (cmd === "escalate" && (!opts.gradeFile || !opts.gradeResult)) {
     throw new Error("usage: integrate.mjs escalate --plan <rel> --grade <file.json> --grade-result <conclusion> [--steps <a,…>] [--wave W] [--branch B] [--root <dir>]");
@@ -721,10 +861,11 @@ export async function main(argv, { out = console.log, err = console.error, today
       for (const e of report.escalations) say(e);
       for (const e of report.asked) say(`asked: ${e}`);
       for (const r of report.rerouted) say(`rerouted from Step ${r.step}: ${oneLine(r.entry)}`);
+      for (const n of report.retry ?? []) say(`retry: Step ${n}`);
       for (const note of report.notes) say(`note: ${note}`);
       out(opts.format === "verdict" ? report.verdict : `integrate: ${report.verdict} on ${report.branch} (${report.head.slice(0, 12)})`);
     }
-    return report.verdict === "INTEGRATED" ? 0 : 1;
+    return report.verdict === "INTEGRATED" ? 0 : report.verdict === "RETRY" ? 3 : 1;
   } catch (e) {
     err(`integrate: ${e.message}`);
     if (opts.format === "verdict") out("INTEGRATE_ERROR");

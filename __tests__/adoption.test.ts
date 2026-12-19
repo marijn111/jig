@@ -138,6 +138,7 @@ describe("a Supabase + Vercel project adopting jig", { timeout: 120_000 }, () =>
     expect(JSON.parse(readFileSync(join(root, ".claude/settings.json"), "utf8")).hooks).toBeTruthy();
     const workflows = readdirSync(join(root, ".github/workflows")).sort();
     expect(workflows).toEqual(["anvil-graph.yml", "anvil-step.yml", "decision-relay.yml", "dod-checks.yml", "jig-eval.yml", "live-gate.yml"]);
+    expect(existsSync(join(root, "jig/ci/plan-merged.yml")), "the seventh template ships but renders only with ci.autoDispatch").toBe(true);
     for (const wf of workflows) {
       const text = readFileSync(join(root, ".github/workflows", wf), "utf8");
       expect(() => yaml.load(text), wf).not.toThrow();

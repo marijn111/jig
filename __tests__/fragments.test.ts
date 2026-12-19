@@ -161,7 +161,7 @@ describe("fragments.mjs", () => {
     expect(folded.stdout.trim()).toBe("FOLDED step 1: folded escalations; stamped");
     const text = readFileSync(join(dir, "docs/plans/p.md"), "utf8");
     expect(text.match(/Asked before\?/g)).toHaveLength(1);
-    expect(text).toContain(entry("New?"));
+    expect(text).toContain(entry("New?").replace(" · status: ", " · kind: question · status: "));
 
     const bad = root({ "docs/plans/p.md": plan, ".jig/fragments/p/s1/escalations.md": "Should we?\n" });
     const refused = cliFold(bad);

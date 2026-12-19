@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+- **A merged plan can start its own graph run.** A new optional adapter, `ci.autoDispatch`, is a flag: config-check
+  refuses any value but `true`, `false` and a reasoned `null`. With `true`, `sync-jig` renders a new template,
+  `plan-merged.yml`. When a pull request from the repository merges into `ci.baseBranch` and its one change adds a
+  plan directly under `plan.dir`, it dispatches `anvil-graph.yml` on that plan from the base branch, unless
+  `anvil/<slug>` already exists. It names the plan with `plan-from-pr`'s new `--changed-files <file>` (one
+  `<status>\t<path>` line per file; exit 0 prints the plan, 3 means not one added plan, 2 a malformed list or a config
+  error), run from `jig/bin` and `jig.config.json` pinned from the pull request's pre-merge base, so no code from the
+  pull request runs. A pull request that is not one added plan, or whose branch exists, ends green with a notice; a
+  plan name that is not a valid branch name once prefixed with `anvil/`, a base whose `plan-from-pr` lacks
+  `--changed-files` and an unexpected answer when reading the branch end red and dispatch nothing. The repository
+  variable `JIG_PAUSE`, set to any value (`false` included), stops every dispatch on merge; it does not pause a graph
+  run already under way. **Migration:** none until a project sets the flag: with `ci.autoDispatch` absent, `null` or
+  `false`, an adopter's `sync-jig` renders nothing new. To turn it on, set `ci.autoDispatch: true`, render, and commit
+  `plan-merged.yml` under `.github/workflows/` (attended, as any workflow change is). The base the pull request merges
+  into must already carry this release's `jig/bin`.
+- **A CI template can be optional.** A template whose first line is `# jig:requires <key>` renders only while that key
+  is set to something other than `null` or `false`; absent, `null` or `false` skips it, and the next sync removes a
+  copy it rendered before. The marker line never renders, a marker on any other line is a render error, and
+  config-check refuses a marker whose key is not an adapter. `{{#if}}` blocks are unchanged: they still keep a `false`
+  value. **Migration:** none.
+- **A worker that hits a usage limit waits and resumes, or stops `limited`.** The driver reads each session's result.
+  When its `api_error` is `usage_limit_reached`, the pinned `usage-limit.mjs` (`jig-usage-limit`, a new bin) reads the
+  reset from the message's `resets <h>[:<mm>]<am|pm> (UTC)` tail. The driver sleeps until two minutes past the reset
+  and resumes the same session (a `limit-resume` session) when the reset is at most three hours away, the step has
+  waited fewer than two times and the reset, plus the two minutes and a 30-minute margin, falls before the job's
+  deadline. Otherwise the step ends `limited`, with a record (`termination.decision: "limited"`, `reset_at`, `limit`,
+  `at`), and integrate escalates it with the reset time and `kind: infra`. A pinned copy without `usage-limit.mjs`
+  still recognises `usage_limit_reached` and stops `limited` with the reset unknown. **Migration:** re-render
+  `anvil-step.yml`, which now passes the job's deadline to the driver as `ANVIL_JOB_DEADLINE_EPOCH`; without it the
+  driver takes its own start plus 340 minutes.
+- **A wave whose worker's runner died is dispatched again.** integrate classes each step that did not finish with a
+  new bin, `failure-class.mjs` (`jig-failure-class`): `limited`, `real` (it blocked or left a question), `infra` (its
+  job concluded `failure` with no record, fragment or artifact, and the runner's shutdown line is in the last 40 lines
+  of its log) or `unknown`. With the new `--retry` flag (which needs `--records`, and reads the logs from `--logs
+  <dir>`), when every unfinished step is `infra` and nothing else escalated, integrate merges what finished and
+  answers `RETRY` (exit 3, with the steps in its JSON's `retry`). `anvil-graph.yml` gains an `attempt` input (default
+  `0`) and passes `--retry` only below attempt 2. On `RETRY` nothing is graded or asked: publish pushes what merged
+  and dispatches the same wave again with `attempt` plus one, and the report, design capture and the last-wave grade
+  wait for that run. A third death, a death beside another escalation, and a timeout or cancel escalate as before. A
+  step that did not finish no longer offers to read an `anvil-step-<N>` artifact that does not exist. **Migration:**
+  re-render `anvil-graph.yml` and `anvil-step.yml` (attended). A graph rendered before this release never retries, and
+  the integrate job passes `--retry` only to a pinned `integrate.mjs` that has it. A `/decide` resume and the
+  next-wave dispatch pass no `attempt`, so each starts at 0.
+- **integrate unions a worker merge whose conflicts only add lines.** A worker merge's conflicts are unioned instead
+  of escalated when every conflicted file has a base, keeps one regular mode, is UTF-8 text, is text-merged by its
+  attributes, is not protected, generated, the plan, JSON, a lockfile or under `.git`, `.github`, `.jig`, `jig` or
+  `.claude/{agents,commands,rules,skills}`, and the new `conflict-class.mjs` (`jig-conflict-class`) classes it
+  `ADDITIONS`: every diff3 conflict block has an empty base and no line with a letter or digit is on both sides. The
+  union is each block's ours lines, then its theirs lines. The merge commit and integrate's JSON `notes` name the
+  paths (the pull request's body does not), integrate's JSON marks the step `resolved: "additions"`, and the grade on
+  the merged tree stays the guard. The base merge is never unioned. **Migration:** none. A union keeps every added
+  line, so two additions that are wrong together (an ordering-sensitive list, one key given two values) are caught
+  only by the grade.
+- **An escalation can say what kind of stop it is.** An optional `kind:` field (`infra`, `conflict`, `dod-red` or
+  `question`) sits between `consequence:` and `see:`. `decide.mjs` reads only those four and leaves any other value in
+  `consequence`, and keeps the field when it closes an entry. integrate sets it on every escalation it writes and
+  always writes a worker's question as `question`; the report's Step 0 "the graph stopped" entry is `kind: infra`, and
+  the report's JSON `question` gains `kind`. **Migration:** none; an entry without `kind:` reads as before.
+- **The metrics count retried waves and usage-limit waits.** `anvil-step.yml` gains a `wave_attempt` input, which the
+  graph fills from `attempt`, and each metrics row carries `wave_attempt`, `limit_waits` and `limit_wait_s`.
+  `metrics.mjs` adds a "Retried attempts" column beside "Plumbing share" (the step rows a re-dispatched wave ran, then
+  the minutes lost to workers that died without run logs, counted as plumbing), keeps usage-limit waits out of
+  orchestration and reports them as `minutes.limit_wait`, counts a `limit-resume` session as the session it continues,
+  and notes that a resumed session's cost may repeat its earlier spend. The report's run-count sentence counts the
+  retried runs. **Migration:** re-render `anvil-graph.yml` and `anvil-step.yml` together: the graph now passes
+  `wave_attempt`, which an older `anvil-step.yml` does not accept.
 - **A copy of jig never holds jig's own adoption of itself.** `vendor.mjs update` now writes the commit's shipped tree:
   its root tree less the top-level names its `package.json` lists under `vendorExclude`, and always `jig`,
   `jig.lock.json` and `jig.config.json`. The lock's `tree` is that shipped tree. A `vendorExclude` that is not a list of

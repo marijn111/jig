@@ -206,6 +206,7 @@ function integrationRepo(workers: Worker[], devConfig: string | null = config())
 
 const integrateRun = (opts: Parameters<typeof integrate>[0]) => integrate(opts) as unknown as Promise<Report>;
 const appended = (line: string) => ({ [MEMORY]: `# Area\n- base\n- ${line}\n` });
+const rewritten = (line: string) => ({ [MEMORY]: `# Area\n- ${line}\n` });
 
 describe("integrate.mjs unions the memory directory read at the merge base", () => {
   it("merges two steps that append to one memory file, with both lines kept", async () => {
@@ -456,8 +457,8 @@ describe("integrate.mjs unions the memory directory read at the merge base", () 
 
   it("unions only reviewer memory, with a note and no escalation of its own, when there is no merge base or it cannot be read", async () => {
     const workers = [
-      { step: 1, files: { "src/one.txt": "one\n", ...appended("from one") } },
-      { step: 2, files: { "src/two.txt": "two\n", ...appended("from two") } },
+      { step: 1, files: { "src/one.txt": "one\n", ...rewritten("from one") } },
+      { step: 2, files: { "src/two.txt": "two\n", ...rewritten("from two") } },
     ];
     const none = integrationRepo(workers);
     const plain = await integrateRun({ root: none.work, plan: PLAN, steps: [1, 2], results: none.results, records: none.records, fetch: false, grade: false, date: "2026-11-09" });
@@ -476,8 +477,8 @@ describe("integrate.mjs unions the memory directory read at the merge base", () 
 
   it("unions nothing more when the merge base turns the union off or names a hostile directory, and says so in text output", async () => {
     const workers = [
-      { step: 1, files: { "src/one.txt": "one\n", ...appended("from one") } },
-      { step: 2, files: { "src/two.txt": "two\n", ...appended("from two") } },
+      { step: 1, files: { "src/one.txt": "one\n", ...rewritten("from one") } },
+      { step: 2, files: { "src/two.txt": "two\n", ...rewritten("from two") } },
     ];
     const off = integrationRepo(workers, config(null));
     const report = await integrateRun({ root: off.work, plan: PLAN, steps: [1, 2], results: off.results, records: off.records, mergeBase: "dev", fetch: false, grade: false, date: "2026-11-09" });
@@ -491,6 +492,19 @@ describe("integrate.mjs unions the memory directory read at the merge base", () 
     expect(code).toBe(1);
     expect(out).toContain('note: only reviewer memory is unioned: memory.dir ".claude" at refs/remotes/origin/dev covers git, CI, jig or agent-instruction paths');
     expect(out).toContain(`Step 2: conflict — conflicts in ${MEMORY}`);
+  });
+
+  it("with the memory union off, still unions a memory file both workers only appended to, as additions", async () => {
+    const { work, records, results } = integrationRepo([
+      { step: 1, files: { "src/one.txt": "one\n", ...appended("from one") } },
+      { step: 2, files: { "src/two.txt": "two\n", ...appended("from two") } },
+    ], config(null));
+    const report = await integrateRun({ root: work, plan: PLAN, steps: [1, 2], results, records, mergeBase: "dev", fetch: false, grade: false, date: "2026-11-09" });
+    expect(report.memory).toBeNull();
+    expect(report.steps).toEqual([{ step: 1, status: "merged" }, { step: 2, status: "merged", resolved: "additions", paths: [MEMORY] }]);
+    expect(report.notes).toEqual([`Step 2's additions-only conflicts in ${MEMORY} were union-merged`]);
+    expect(report.verdict).toBe("INTEGRATED");
+    expect(readFileSync(join(work, MEMORY), "utf8")).toBe("# Area\n- base\n- from one\n- from two\n");
   });
 
   it("unions the memory directory in the merge of the base too", async () => {
