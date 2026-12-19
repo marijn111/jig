@@ -2,8 +2,8 @@
 /**
  * Integrates one wave of step workers into the plan's integration branch — zero dependencies, node built-ins only.
  *
- *   node jig/bin/integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--wave W]
- *     [--branch anvil/<slug>] [--remote origin] [--merge-base <branch>] [--no-fetch] [--no-grade]
+ *   node jig/bin/integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--logs <dir>]
+ *     [--retry] [--wave W] [--branch anvil/<slug>] [--remote origin] [--merge-base <branch>] [--no-fetch] [--no-grade]
  *     [--date YYYY-MM-DD] [--root <dir>] [--format=json|text|verdict]
  *   node jig/bin/integrate.mjs grade --plan <rel> [--root <dir>]
  *   node jig/bin/integrate.mjs escalate --plan <rel> --grade <file.json> --grade-result <conclusion> [--steps <a,…>]
@@ -42,10 +42,18 @@
  * answered or not (a retried worker restarts from the branch that still carries its answered question), and is
  * refused as unfoldable when a line of it is not an open entry with options for that step, or when an entry's optional
  * `· see: <path>` is not a plain repo-relative path to a regular file in the merged tree (for a step that did not
- * succeed, in its worker's branch). The fold and escalation commits are written from the text
+ * succeed, in its worker's branch). A step that did not succeed is classed by failure-class.mjs from its conclusion,
+ * its record, its branch's escalations.md fragment (open questions, or one that cannot be asked), whether --records
+ * holds an `anvil-step-<N>` artifact, and `<logs>/step-<N>.log` (its worker job's log): a `limited` step escalates
+ * with the reset time its record names, a `real` one's did-not-finish escalation is `kind: question`, and an `infra`
+ * (its runner shut down) or `unknown` one's is `kind: infra`. With --retry, when every step that did not succeed is
+ * `infra` and nothing else escalated or asked, those escalations are dropped: what finished is merged, folded and
+ * stamped, nothing is graded or asked, and the verdict is RETRY with the steps in `retry`. --retry needs --records;
+ * an artifact path that cannot be read counts as an artifact, and a worker branch whose fetch failed without the
+ * remote saying it has none is never `infra`. The fold and escalation commits are written from the text
  * computed here through a private index; the merges use the shared index, which only git touches in this mode.
  * Nothing is pushed. Prints a JSON report (default), one line per step (`text`), or the verdict: INTEGRATED when
- * every step merged and folded and no DoD line is red, ESCALATED otherwise.
+ * every step merged and folded and no DoD line is red, RETRY as above, ESCALATED otherwise.
  *
  * `grade` prints that grade as JSON (`{ verdict, lines }`) for the checkout, so the job that runs the merged code
  * holds no write token, and exits 1 on DOD_RED, so the job's conclusion carries the verdict as well. `escalate`
@@ -55,7 +63,7 @@
  * readable grade and no red line escalates nothing.
  *
  * Exit codes: 0 INTEGRATED (escalate: nothing to escalate; grade: not red), 1 ESCALATED (grade: DOD_RED), 2 usage,
- * git or read error.
+ * git or read error, 3 RETRY.
  */
 
 import { spawnSync } from "node:child_process";
@@ -65,6 +73,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { slugOf } from "./dod-stop-gate.mjs";
 import { collectLines, gradePlan } from "./dod-run.mjs";
+import { failureClass, readLog } from "./failure-class.mjs";
 import { FRAGMENT_KINDS, appendToChapter, changedChapters, foldFragments, fragmentDir, fragmentProblem, rerouteResiduals, stampedSteps } from "./fragments.mjs";
 import { parseEscalations } from "./decide.mjs";
 import { integrationBranch, workerBranch } from "./graph.mjs";
@@ -425,15 +434,46 @@ function requireBranch(root, branch, plan) {
   if (!treeFile(root, "HEAD", plan)) throw new Error(`${plan} not found`);
 }
 
+/** True when the records hold anything at `anvil-step-<N>`, the step's artifact, or cannot be read for it. */
+function hasArtifact(records, step) {
+  if (!records) return false;
+  try {
+    fs.lstatSync(path.join(records, `anvil-step-${step}`));
+    return true;
+  } catch (e) {
+    return e?.code !== "ENOENT";
+  }
+}
+
+/** The text of `<logs>/step-<N>.log`, or null when it is not a regular file reached through no symbolic link. */
+function stepLog(logs, step) {
+  if (!logs) return null;
+  const file = path.join(logs, `step-${step}.log`);
+  return isPlainFileUnder(logs, file) ? readLog(file) : null;
+}
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+/** The escalation for a step whose worker stopped at a usage limit, with the reset its record names. */
+export function limitedEntry(step, record, { why, problem = null, waveName, redispatch, branch }) {
+  const t = record?.termination ?? {};
+  const reset = typeof t.reset_at === "string" && ISO_TIME.test(t.reset_at) && !Number.isNaN(Date.parse(t.reset_at)) ? t.reset_at : null;
+  const limit = t.limit === "session" || t.limit === "weekly" ? `${t.limit} ` : "";
+  return escalationEntry(step, `Step ${step} did not finish in ${waveName}: ${why}; its worker hit its ${limit}usage limit, ${reset ? `which resets at ${reset}` : "and the reset time could not be read"}${problem ? `; the question its worker left could not be asked: ${clean(problem)}` : ""}.`,
+    [`A — ${redispatch} ${reset ? `after ${reset}` : "once the limit has reset"}`, `B — run Step ${step} by hand on ${branch}`],
+    "A", `no step that depends on Step ${step} runs until it is done`, null, "infra");
+}
+
 function appendEscalations(text, entries) {
   return entries.reduce((t, entry) => appendToChapter(t, ESCALATIONS, `${entry}\n`), text);
 }
 
 /** Integrates the wave; returns the report. Throws on a usage, git or read error. */
 export async function integrate(opts) {
-  const { root, plan, steps, results, records = null, wave = null, remote = "origin", fetch = true, mergeBase = null, grade = true, date, run, timeoutS } = opts;
+  const { root, plan, steps, results, records = null, logs = null, retry = false, wave = null, remote = "origin", fetch = true, mergeBase = null, grade = true, date, run, timeoutS } = opts;
   const branch = opts.branch ?? integrationBranch(plan);
   const slug = slugOf(plan);
+  if (retry && !records) throw new Error("--retry needs --records, or a step's record and artifact would read as absent");
   requireBranch(root, branch, plan);
   const known = new Set(parsePlan(planAt(root, "HEAD", plan)).steps.map(s => s.n));
   const unknown = steps.filter(n => !known.has(n));
@@ -444,6 +484,7 @@ export async function integrate(opts) {
   const { waveName, redispatch } = waveWords(wave);
   const report = { plan, branch, wave, start, memory: null, steps: [], folded: [], stamped: [], dod: null, escalations: [], asked: [], rerouted: [], notes: [], verdict: "INTEGRATED" };
   const escalate = entry => report.escalations.push(entry);
+  const retryable = [];
 
   let attrTree = null;
   if (!mergeBase) report.notes.push("no --merge-base, so only reviewer memory is unioned");
@@ -471,20 +512,32 @@ export async function integrate(opts) {
       try {
         record = JSON.parse(fs.readFileSync(found.file, "utf8"));
       } catch {
-        record = { termination: { decision: "unreadable" } };
+        record = null;
       }
+      if (!record || typeof record !== "object" || Array.isArray(record)) record = { termination: { decision: "unreadable" } };
     }
     const why = notSucceeded(step, results, record);
     const ref = `refs/remotes/${remote}/${worker}`;
     if (why) {
-      report.steps.push({ step, status: "failed", reason: why });
-      if (fetch) git(root, ["fetch", "-q", remote, `+refs/heads/${worker}:${ref}`]);
+      const fetched = fetch ? git(root, ["fetch", "-q", remote, `+refs/heads/${worker}:${ref}`]).code === 0 : true;
+      // A worker whose runner died pushed nothing, so its fetch fails; only a remote that answers "no such branch" (exit 2) rules out a question left there.
+      const branchKnown = fetched || git(root, ["ls-remote", "--exit-code", remote, `refs/heads/${worker}`]).code === 2;
       const { asked, problem } = workerEscalations(root, { ref, plan, step, known: planAt(root, "HEAD", plan), why });
+      const artifact = hasArtifact(records, step);
+      const signs = failureClass({ conclusion: results?.[String(step)], record, fragment: asked.length > 0 || problem !== null, artifact, log: stepLog(logs, step) });
+      const cls = signs === "infra" && !branchKnown ? "unknown" : signs;
+      report.steps.push({ step, status: "failed", reason: why, class: cls });
       for (const entry of asked) escalate(entry);
       if (asked.length) continue;
-      escalate(escalationEntry(step, `Step ${step} did not finish in ${waveName}: ${why}${problem ? `; the question its worker left could not be asked: ${clean(problem)}` : ""}.`,
-        [`A — read the worker's run log and its \`anvil-step-${step}\` artifact, then ${redispatch}`, `B — run Step ${step} by hand on ${branch}`],
-        "A", `no step that depends on Step ${step} runs until it is done`, null, "infra"));
+      if (cls === "limited") {
+        escalate(limitedEntry(step, record, { why, problem, waveName, redispatch, branch }));
+        continue;
+      }
+      const entry = escalationEntry(step, `Step ${step} did not finish in ${waveName}: ${why}${problem ? `; the question its worker left could not be asked: ${clean(problem)}` : ""}.`,
+        [record || artifact ? `A — read the worker's run log and its \`anvil-step-${step}\` artifact, then ${redispatch}` : `A — read the log of Step ${step}'s worker job (it left no record), then ${redispatch}`, `B — run Step ${step} by hand on ${branch}`],
+        "A", `no step that depends on Step ${step} runs until it is done`, null, cls === "real" ? "question" : "infra");
+      escalate(entry);
+      if (cls === "infra") retryable.push(entry);
       continue;
     }
     const got = fetch ? git(root, ["fetch", "-q", remote, `+refs/heads/${worker}:${ref}`]) : git(root, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
@@ -596,6 +649,16 @@ export async function integrate(opts) {
   }
   commitText(root, { branch, plan, text, remove, idArgs, message: `integrate(${slug}): ${report.stamped.length ? `stamp Step ${report.stamped.join(", Step ")}` : "fold fragments"}` });
 
+  const unfinished = report.steps.filter(s => s.class);
+  if (retry && unfinished.length && unfinished.every(s => s.class === "infra") && !report.asked.length && report.escalations.length === retryable.length) {
+    report.verdict = "RETRY";
+    report.retry = unfinished.map(s => s.step);
+    report.escalations = [];
+    report.notes.push(`the runner of Step ${report.retry.join(", Step ")} shut down; ${waveName} is retried, nothing is graded and nothing is asked`);
+    report.head = git(root, ["rev-parse", "HEAD"]).out;
+    return report;
+  }
+
   if (grade) {
     const sealed = git(root, ["rev-parse", "HEAD"]).out;
     report.dod = await gradeIntegrated(root, plan, text, { run, timeoutS });
@@ -645,6 +708,10 @@ function parseArgs(argv) {
       opts[a === "--no-fetch" ? "fetch" : "grade"] = false;
       continue;
     }
+    if (a === "--retry") {
+      opts.retry = true;
+      continue;
+    }
     if (a.startsWith("--format=")) {
       opts.format = a.slice("--format=".length);
       if (!FORMATS.includes(opts.format)) throw new Error(`unknown format: ${opts.format} (expected ${FORMATS.join("|")})`);
@@ -658,6 +725,7 @@ function parseArgs(argv) {
       opts.steps = [...new Set(value.split(",").map(s => s.trim()).filter(Boolean).map(Number))];
     } else if (a === "--results") opts.results = value;
     else if (a === "--records") opts.records = path.resolve(value);
+    else if (a === "--logs") opts.logs = path.resolve(value);
     else if (a === "--grade") opts.gradeFile = value;
     else if (a === "--grade-result") opts.gradeResult = value;
     else if (a === "--wave") {
@@ -674,7 +742,7 @@ function parseArgs(argv) {
   }
   if (!opts.plan) throw new Error("--plan is required");
   if (cmd === "integrate" && (!opts.steps || !opts.results)) {
-    throw new Error("usage: integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--wave W] [--branch B] [--remote R] [--merge-base <branch>] [--no-fetch] [--no-grade] [--date YYYY-MM-DD] [--root <dir>] [--format=json|text|verdict]");
+    throw new Error("usage: integrate.mjs --plan <rel> --steps <a,b,…> --results <file.json> [--records <dir>] [--logs <dir>] [--retry] [--wave W] [--branch B] [--remote R] [--merge-base <branch>] [--no-fetch] [--no-grade] [--date YYYY-MM-DD] [--root <dir>] [--format=json|text|verdict]");
   }
   if (cmd === "escalate" && (!opts.gradeFile || !opts.gradeResult)) {
     throw new Error("usage: integrate.mjs escalate --plan <rel> --grade <file.json> --grade-result <conclusion> [--steps <a,…>] [--wave W] [--branch B] [--root <dir>]");
@@ -721,10 +789,11 @@ export async function main(argv, { out = console.log, err = console.error, today
       for (const e of report.escalations) say(e);
       for (const e of report.asked) say(`asked: ${e}`);
       for (const r of report.rerouted) say(`rerouted from Step ${r.step}: ${oneLine(r.entry)}`);
+      for (const n of report.retry ?? []) say(`retry: Step ${n}`);
       for (const note of report.notes) say(`note: ${note}`);
       out(opts.format === "verdict" ? report.verdict : `integrate: ${report.verdict} on ${report.branch} (${report.head.slice(0, 12)})`);
     }
-    return report.verdict === "INTEGRATED" ? 0 : 1;
+    return report.verdict === "INTEGRATED" ? 0 : report.verdict === "RETRY" ? 3 : 1;
   } catch (e) {
     err(`integrate: ${e.message}`);
     if (opts.format === "verdict") out("INTEGRATE_ERROR");

@@ -1,0 +1,4 @@
+2026-12-03T21:41:07.3381624Z ##[group]Run bash "$DRIVER" --no-push --step "$STEP" --branch "$BRANCH" "$PLAN"
+2026-12-03T21:41:07.3420152Z ##[endgroup]
+2026-12-04T03:31:07.4412001Z ##[error]The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 350 minutes.
+2026-12-04T03:31:07.5520114Z ##[error]The operation was canceled.

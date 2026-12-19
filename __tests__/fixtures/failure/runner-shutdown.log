@@ -1,0 +1,7 @@
+2026-12-03T21:41:07.3381624Z ##[group]Run bash "$DRIVER" --no-push --step "$STEP" --branch "$BRANCH" "$PLAN"
+2026-12-03T21:41:07.3382210Z [36;1mbash "$DRIVER" --no-push --step "$STEP" --branch "$BRANCH" "$PLAN"[0m
+2026-12-03T21:41:07.3420152Z ##[endgroup]
+2026-12-03T21:41:09.0113401Z [anvil] Step 4 — session 1 started
+2026-12-03T22:58:44.7719320Z [anvil] Step 4 — still running (77 min)
+2026-12-03T23:12:03.1044108Z ##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.
+2026-12-03T23:12:03.2617733Z ##[error]The operation was canceled.
