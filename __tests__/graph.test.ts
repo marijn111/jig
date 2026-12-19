@@ -620,7 +620,7 @@ describe("anvil-graph workflow", () => {
     expect(runs("grade")).toMatch(/npm ci/);
     for (const job of Object.values(wf.jobs)) expect(job.env?.GH_TOKEN).toBeUndefined();
     const withToken = Object.entries(wf.jobs).flatMap(([name, j]) => (j.steps ?? []).filter(s => s.env?.GH_TOKEN).map(s => `${name}: ${s.name}`));
-    expect(withToken).toEqual(["cloud: Fire the routine and wait for the step's status", "cloud: Delete the hand-over branch (after a cancel or a timeout too)", "integrate: Read the step jobs' results", "publish: Grade the integrated branch (dod-checks)", "publish: Dispatch the next wave", "report: Download the earlier waves' records and every wave's jobs", "report: Report (a pull request, or one question on the tracking issue)", "report: Grade the integrated branch when the pull request's grading was not dispatched"]);
+    expect(withToken).toEqual(["cloud: Fire the routine and wait for the step's status", "cloud: Delete the hand-over branch (after a cancel or a timeout too)", "integrate: Read the step jobs' results", "publish: Dispatch this wave again (a worker's runner died)", "publish: Grade the integrated branch (dod-checks)", "publish: Dispatch the next wave", "report: Download the earlier waves' records and every wave's jobs", "report: Report (a pull request, or one question on the tracking issue)", "report: Grade the integrated branch when the pull request's grading was not dispatched"]);
   });
 
   it("pushes and opens the pull request with the App token when one is configured, and lets only a PR it opened on a PR branch grade itself", () => {
@@ -662,7 +662,7 @@ describe("anvil-graph workflow", () => {
     expect(integrateRun).toContain("0:INTEGRATED|1:ESCALATED");
     expect(runs("grade")).toContain('node "$RUNNER_TEMP/pin/jig/bin/integrate.mjs" grade --plan "$PLAN"');
     expect(steps("grade").find(s => s.name === "Upload the grade")?.if).toBe("${{ !cancelled() }}");
-    expect(wf.jobs.grade.if).toBe("${{ !cancelled() && needs.integrate.result == 'success' }}");
+    expect(wf.jobs.grade.if).toBe("${{ !cancelled() && needs.integrate.result == 'success' && needs.integrate.outputs.verdict != 'RETRY' }}");
     expect(wf.jobs.publish.needs).toEqual(["plan", "integrate", "grade"]);
     expect(wf.jobs.publish.if).toBe("${{ !cancelled() && needs.integrate.result == 'success' }}");
     expect(runs("publish")).toContain('--grade-result "$GRADE_RESULT"');
@@ -673,9 +673,9 @@ describe("anvil-graph workflow", () => {
     expect(next?.run).toContain('-f wave="$((WAVE + 1))"');
     expect(next?.env?.PRIOR_RUNS).toBe("${{ inputs.prior_runs }}");
     expect(next?.run).toContain('-f prior_runs="${PRIOR_RUNS:+$PRIOR_RUNS,}$GITHUB_RUN_ID"');
-    expect(steps("publish").find(s => s.name === "Grade the integrated branch (dod-checks)")?.if).toBe("${{ fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) || needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean' }}");
+    expect(steps("publish").find(s => s.name === "Grade the integrated branch (dod-checks)")?.if).toBe("${{ (fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) || needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean') && needs.integrate.outputs.verdict != 'RETRY' }}");
     const fallback = steps("report").find(s => s.name === "Grade the integrated branch when the pull request's grading was not dispatched");
-    expect(fallback?.if).toBe("${{ !cancelled() && needs.publish.result == 'success' && fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves) && steps.report.outputs.graded != 'pr' }}");
+    expect(fallback?.if).toBe("${{ !cancelled() && needs.publish.result == 'success' && fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves) && steps.report.outputs.graded != 'pr' && needs.publish.outputs.retry != 'true' }}");
     expect(fallback?.run).toContain('gh workflow run dod-checks.yml "${args[@]}"');
     expect(steps("report").find(s => s.name?.startsWith("Report"))?.run).toContain('echo "graded=pr" >> "${GITHUB_OUTPUT:-/dev/null}"');
     const prior = steps("report").find(s => s.name === "Download the earlier waves' records and every wave's jobs");
@@ -683,12 +683,13 @@ describe("anvil-graph workflow", () => {
     expect(prior?.run).toContain('gh run view "$id" --repo "$REPO" --json jobs > "$dir/$id/jobs.json"');
     expect(steps("report").find(s => s.name === "Download the step workers' records")?.with?.path).toBe("${{ runner.temp }}/records/${{ github.run_id }}");
     const stop = steps("publish").find(s => s.name === "Stop on an escalation");
-    expect(stop?.if).toBe("${{ needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean' }}");
+    expect(stop?.if).toBe("${{ (needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean') && needs.integrate.outputs.verdict != 'RETRY' }}");
     expect(stop?.run).toContain("exit 1");
   });
 
   it("publishes the head integrate's job output names, with the grade's escalations, and nothing an artifact names instead", () => {
-    const script = steps("publish").find(s => s.id === "publish")?.run ?? "";
+    const split = ["Load the integrated head", "Escalate what the grade found", "Push the integration branch"].map(name => steps("publish").find(s => s.name === name) ?? {});
+    expect(split[1].id).toBe("publish");
     const { work, dir } = integrationRepo(GREEN_DOD, []);
     const origin = join(dir, "origin.git");
     const temp = join(dir, "temp");
@@ -708,14 +709,25 @@ describe("anvil-graph workflow", () => {
     sh(dir, ["clone", "-q", "--branch", "anvil/fix", origin, pub]);
     const bundle = join(temp, "integrated/integrated.bundle");
     const kept = readFileSync(bundle);
-    const publish = (reported: string, grade: object | null, result: string, withBundle = true) => {
+    const publish = (reported: string, grade: object | null, result: string, withBundle = true, retry = false) => {
       writeFileSync(join(temp, "integrated/integrate.json"), JSON.stringify({ head: "0".repeat(40) }));
       rmSync(bundle, { force: true });
       if (withBundle) writeFileSync(bundle, kept);
       rmSync(join(temp, "grade/grade.json"), { force: true });
       if (grade) writeFileSync(join(temp, "grade/grade.json"), JSON.stringify(grade));
       writeFileSync(join(temp, "output"), "");
-      return spawnSync("bash", ["-c", script], { cwd: pub, encoding: "utf8", env: { ...GIT_ENV, PLAN: PLAN_REL, WAVE: "2", BRANCH: "anvil/fix", STEPS: "1", START: start, HEAD_SHA: reported, GRADE_RESULT: result, RUNNER_TEMP: temp, GITHUB_OUTPUT: join(temp, "output") } });
+      const values: Record<string, string> = { PLAN: PLAN_REL, WAVE: "2", BRANCH: "anvil/fix", STEPS: "1", START: start, HEAD_SHA: reported, GRADE_RESULT: result };
+      const base = Object.fromEntries(Object.entries(GIT_ENV).filter(([key]) => !(key in values)));
+      let stdout = "";
+      for (const s of retry ? [split[0], split[2]] : split) {
+        const own = Object.keys(s.env ?? {});
+        expect(own.filter(key => !(key in values)), s.name).toEqual([]);
+        const env = { ...base, ...Object.fromEntries(own.map(key => [key, values[key]])), RUNNER_TEMP: temp, GITHUB_OUTPUT: join(temp, "output") };
+        const res = spawnSync("bash", ["-c", s.run ?? ""], { cwd: pub, encoding: "utf8", env });
+        stdout += res.stdout;
+        if (res.status !== 0) return { ...res, stdout };
+      }
+      return { status: 0, stdout, stderr: "" };
     };
     const forged = publish(start, { verdict: "DOD_GREEN", lines: [] }, "success");
     expect(forged.status).not.toBe(0);
@@ -725,6 +737,11 @@ describe("anvil-graph workflow", () => {
     expect(unbundled.stdout).toContain("no bundle, yet integrate reported");
     expect(publish("", { verdict: "DOD_GREEN", lines: [] }, "success").stdout).toContain("integrate reported no head");
     expect(sh(dir, ["--git-dir", origin, "rev-parse", "anvil/fix"])).toBe(start);
+    const retried = publish(head, null, "skipped", true, true);
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(readFileSync(join(temp, "output"), "utf8")).toBe("");
+    expect(sh(dir, ["--git-dir", origin, "rev-parse", "anvil/fix"])).toBe(head);
+    sh(dir, ["--git-dir", origin, "update-ref", "refs/heads/anvil/fix", start]);
     const clean = publish(head, { verdict: "DOD_GREEN", lines: [] }, "success");
     expect(clean.status, clean.stderr).toBe(0);
     expect(readFileSync(join(temp, "output"), "utf8")).toBe("graded=clean\n");
@@ -739,10 +756,12 @@ describe("anvil-graph workflow", () => {
     const crashed = join(temp, "pin/jig/bin/integrate.mjs");
     const realIntegrate = readFileSync(crashed);
     writeFileSync(crashed, "process.exit(1);\n");
+    const escalated = sh(dir, ["--git-dir", origin, "rev-parse", "anvil/fix"]);
     const crash = publish(head, { verdict: "DOD_GREEN", lines: [] }, "success");
     writeFileSync(crashed, realIntegrate);
     expect(crash.status).not.toBe(0);
     expect(crash.stdout).toContain("escalating the grade failed (exit 1, verdict 'none')");
+    expect(sh(dir, ["--git-dir", origin, "rev-parse", "anvil/fix"])).toBe(escalated);
 
     const gradeCheckout = steps("grade").find(s => s.name === "Check out the integrated head")?.run ?? "";
     const gradeDir = join(dir, "grade-checkout");

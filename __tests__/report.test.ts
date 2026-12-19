@@ -735,7 +735,7 @@ describe("anvil-graph report job", () => {
 
   it("runs after the last wave or a wave that stopped, holds the write permissions, and runs only the pinned jig/bin", () => {
     expect(job.needs).toEqual(["plan", "prepare", "integrate", "grade", "publish", "design-capture"]);
-    expect(job.if).toBe("${{ !cancelled() && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) }}");
+    expect(job.if).toBe("${{ !cancelled() && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) && needs.publish.outputs.retry != 'true' }}");
     expect(job.permissions).toEqual({ contents: "write", "pull-requests": "write", issues: "write", actions: "write", statuses: "write" });
     expect(job.steps.find(s => s.name === "Pin jig/bin")?.env?.JIG_SHA).toBe("${{ needs.plan.outputs.jig_sha }}");
     expect(script).toContain('node "$RUNNER_TEMP/pin/jig/bin/report.mjs" "${args[@]}"');

@@ -16,7 +16,10 @@ name: anvil-graph
 # the pinned design-round.mjs accept; `publish` holds the write token and runs only the base's
 # jig/bin: it commits an escalation for each red line the grade reports, then pushes integrate's head.
 # Pushes made with GITHUB_TOKEN start no workflow, so publish dispatches dod-checks for the branch and, when
-# the wave integrated and graded clean and waves remain, this workflow again for the next wave.
+# the wave integrated and graded clean and waves remain, this workflow again for the next wave. When integrate
+# answers RETRY (a worker's runner died, and nothing else stopped the wave), grade does not run: publish pushes what
+# merged and dispatches this workflow again for the same wave with `attempt` plus one, and design capture, the
+# report and the last-wave grade wait for that run.
 # A resume is a dispatch with `wave` set, which continues anvil/<slug>. After the last wave, or when a wave stops,
 # `report` either opens the pull request (its body is report.mjs's DoD table, verdicts, decisions and attended
 # checklist) and dispatches dod-checks and, when needed, live-gate for it, or posts one closed question on the
@@ -454,7 +457,7 @@ jobs:
   grade:
     name: grade
     needs: [plan, integrate]
-    if: ${{ !cancelled() && needs.integrate.result == 'success' }}
+    if: ${{ !cancelled() && needs.integrate.result == 'success' && needs.integrate.outputs.verdict != 'RETRY' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -535,6 +538,8 @@ jobs:
     permissions:
       contents: write
       actions: write
+    outputs:
+      retry: ${{ steps.retry.outputs.retry }}
     steps:
       - name: Mint the App token for pushes (when configured)
         id: app
@@ -564,6 +569,7 @@ jobs:
           path: ${{ runner.temp }}/integrated
 
       - name: Download the grade
+        if: ${{ needs.integrate.outputs.verdict != 'RETRY' }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -582,16 +588,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/pin"
           git archive "$JIG_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
 
-      - name: Escalate what the grade found, and push the integration branch
-        id: publish
+      - name: Load the integrated head
         env:
-          PLAN: ${{ inputs.plan }}
-          WAVE: ${{ inputs.wave }}
           BRANCH: ${{ needs.plan.outputs.branch }}
-          STEPS: ${{ needs.plan.outputs.steps }}
           START: ${{ needs.plan.outputs.start_ref }}
           HEAD_SHA: ${{ needs.integrate.outputs.head }}
-          GRADE_RESULT: ${{ needs.grade.result }}
         run: |
           set -euo pipefail
           head="$HEAD_SHA"
@@ -606,6 +607,18 @@ jobs:
           git config user.name "anvil-loop[bot]"
           git config user.email "anvil-loop@users.noreply.github.com"
           git -c core.hooksPath=/dev/null checkout -q -B "$BRANCH" "$head"
+
+      - name: Escalate what the grade found
+        id: publish
+        if: ${{ needs.integrate.outputs.verdict != 'RETRY' }}
+        env:
+          PLAN: ${{ inputs.plan }}
+          WAVE: ${{ inputs.wave }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          STEPS: ${{ needs.plan.outputs.steps }}
+          GRADE_RESULT: ${{ needs.grade.result }}
+        run: |
+          set -euo pipefail
           rc=0
           node "$RUNNER_TEMP/pin/jig/bin/integrate.mjs" escalate --plan "$PLAN" --branch "$BRANCH" --wave "$WAVE" --steps "$STEPS" \
             --grade "$RUNNER_TEMP/grade/grade.json" --grade-result "$GRADE_RESULT" > "$RUNNER_TEMP/escalate.json" || rc=$?
@@ -615,11 +628,38 @@ jobs:
             0:INTEGRATED|1:ESCALATED) ;;
             *) echo "::error::escalating the grade failed (exit $rc, verdict '${verdict:-none}'); nothing is pushed"; exit 1 ;;
           esac
-          git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
           echo "graded=$([[ "$rc" == 0 ]] && echo clean || echo escalated)" >> "$GITHUB_OUTPUT"
 
+      - name: Push the integration branch
+        env:
+          BRANCH: ${{ needs.plan.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
+
+      - name: Dispatch this wave again (a worker's runner died)
+        if: ${{ needs.integrate.outputs.verdict == 'RETRY' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ inputs.plan }}
+          BASE: ${{ inputs.base }}
+          WAVE: ${{ inputs.wave }}
+          WORKERS: ${{ inputs.workers }}
+          MAX_PARALLEL: ${{ inputs.max_parallel }}
+          PRIOR_RUNS: ${{ inputs.prior_runs }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          set -euo pipefail
+          [[ "${ATTEMPT:-}" =~ ^[0-9]+$ ]] || { echo "::error::attempt '${ATTEMPT:-}' is not a number; the wave is not dispatched again"; exit 1; }
+          next=$((10#$ATTEMPT + 1))
+          retried="$(jq -r '.retry // [] | join(",")' "$RUNNER_TEMP/integrated/integrate.json" 2>/dev/null || true)"
+          gh workflow run anvil-graph.yml --ref "$GITHUB_REF_NAME" -f plan="$PLAN" -f base="$BASE" \
+            -f wave="$WAVE" -f workers="$WORKERS" -f max_parallel="$MAX_PARALLEL" \
+            -f prior_runs="${PRIOR_RUNS:+$PRIOR_RUNS,}$GITHUB_RUN_ID" -f attempt="$next"
+          echo "wave $WAVE is dispatched again as attempt $next for Step(s) ${retried:-unknown}, whose worker's runner died; what merged is pushed to the integration branch"
+
       - name: Grade the integrated branch (dod-checks)
-        if: ${{ fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) || needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean' }}
+        if: ${{ (fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) || needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean') && needs.integrate.outputs.verdict != 'RETRY' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ needs.plan.outputs.branch }}
@@ -648,17 +688,22 @@ jobs:
             -f prior_runs="${PRIOR_RUNS:+$PRIOR_RUNS,}$GITHUB_RUN_ID"
 
       - name: Stop on an escalation
-        if: ${{ needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean' }}
+        if: ${{ (needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean') && needs.integrate.outputs.verdict != 'RETRY' }}
         run: |
           jq -r '(.escalations[]?, .asked[]?) | gsub("[\\r\\n]"; " ")' "$RUNNER_TEMP/integrated/integrate.json" "$RUNNER_TEMP/escalate.json" 2>/dev/null || true
           echo "::error::the wave escalated; the entries above are committed to the plan's ## Escalations chapter on the integration branch"
           exit 1
 
+      - name: Mark the wave retried (after its dispatch succeeded)
+        id: retry
+        if: ${{ needs.integrate.outputs.verdict == 'RETRY' }}
+        run: echo "retry=true" >> "$GITHUB_OUTPUT"
+
   # {{#if config.design.capture}}
   design-capture:
     name: design capture
     needs: [plan, prepare, publish]
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result != 'skipped' && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result != 'skipped' && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) && needs.publish.outputs.retry != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -744,7 +789,7 @@ jobs:
       # {{#if config.design.capture}}
       - design-capture
       # {{/if}}
-    if: ${{ !cancelled() && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) }}
+    if: ${{ !cancelled() && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) && needs.publish.outputs.retry != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1059,7 +1104,7 @@ jobs:
           [[ "$delivered" == true ]] || exit 1
 
       - name: Grade the integrated branch when the pull request's grading was not dispatched
-        if: ${{ !cancelled() && needs.publish.result == 'success' && fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves) && steps.report.outputs.graded != 'pr' }}
+        if: ${{ !cancelled() && needs.publish.result == 'success' && fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves) && steps.report.outputs.graded != 'pr' && needs.publish.outputs.retry != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ needs.plan.outputs.branch }}
