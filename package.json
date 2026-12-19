@@ -26,6 +26,7 @@
   ],
   "bin": {
     "jig-config-check": "bin/config-check.mjs",
+    "jig-conflict-class": "bin/conflict-class.mjs",
     "jig-cross-review": "bin/cross-review.mjs",
     "jig-decide": "bin/decide.mjs",
     "jig-design-round": "bin/design-round.mjs",
