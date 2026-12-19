@@ -938,9 +938,9 @@ describe("anvil-step workflow", () => {
   const steps = job.steps ?? [];
   const pushSteps = wf.jobs.push.steps ?? [];
 
-  it("is called with plan, step, base, branch, start_ref, prepared and jig_sha, and has no concurrency group of its own", () => {
+  it("is called with plan, step, base, branch, start_ref, prepared, jig_sha and wave_attempt, and has no concurrency group of its own", () => {
     expect(Object.keys(wf.on)).toEqual(["workflow_call"]);
-    expect(Object.keys(wf.on.workflow_call.inputs).sort()).toEqual(["base", "branch", "jig_sha", "plan", "prepared", "start_ref", "step"]);
+    expect(Object.keys(wf.on.workflow_call.inputs).sort()).toEqual(["base", "branch", "jig_sha", "plan", "prepared", "start_ref", "step", "wave_attempt"]);
     expect(wf.concurrency).toBeUndefined();
     expect(wf.permissions).toEqual({ contents: "write" });
     expect(Object.keys(wf.jobs)).toEqual(["worker", "push", "cross-review"]);
