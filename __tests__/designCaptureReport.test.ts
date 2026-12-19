@@ -94,8 +94,8 @@ describe("anvil-graph design-capture job", () => {
 
   it("runs after publish on the runs that report, read-only, with no credentials, and captures only when a round waits on a pick", () => {
     expect(job.needs).toEqual(["plan", "prepare", "publish"]);
-    expect(job.if).toBe("${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result != 'skipped' && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) }}");
-    expect(wf.jobs.report.if).toBe("${{ !cancelled() && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) }}");
+    expect(job.if).toBe("${{ !cancelled() && needs.prepare.result == 'success' && needs.publish.result != 'skipped' && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) && needs.publish.outputs.retry != 'true' }}");
+    expect(wf.jobs.report.if).toBe("${{ !cancelled() && (needs.publish.result != 'success' || fromJSON(inputs.wave) >= fromJSON(needs.plan.outputs.waves)) && needs.publish.outputs.retry != 'true' }}");
     expect(job.permissions).toEqual({ contents: "read" });
     expect(job.outputs).toEqual({ count: "${{ steps.rounds.outputs.count }}" });
     expect(job.steps.find(s => s.uses?.startsWith("actions/checkout@"))?.with).toEqual({ ref: "${{ needs.plan.outputs.branch }}", "fetch-depth": 0, "persist-credentials": false });
