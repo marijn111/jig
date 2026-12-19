@@ -582,9 +582,9 @@ describe("anvil-graph workflow", () => {
   const steps = (job: string) => wf.jobs[job].steps ?? [];
   const runs = (job: string) => steps(job).map(s => s.run ?? "").join("\n");
 
-  it("is dispatched with plan, base, wave, workers, max_parallel and prior_runs, and holds the listed permissions", () => {
+  it("is dispatched with plan, base, wave, workers, max_parallel, prior_runs and attempt, and holds the listed permissions", () => {
     expect(Object.keys(wf.on)).toEqual(["workflow_dispatch"]);
-    expect(Object.keys(wf.on.workflow_dispatch.inputs).sort()).toEqual(["base", "max_parallel", "plan", "prior_runs", "wave", "workers"]);
+    expect(Object.keys(wf.on.workflow_dispatch.inputs).sort()).toEqual(["attempt", "base", "max_parallel", "plan", "prior_runs", "wave", "workers"]);
     expect(wf.permissions).toEqual({ contents: "write", "pull-requests": "write", issues: "write", actions: "write", "id-token": "write" });
     expect(wf.concurrency).toEqual({ group: "jig-graph-${{ inputs.plan }}", "cancel-in-progress": false });
   });
@@ -810,14 +810,15 @@ describe("anvil-graph workflow", () => {
     expect(filter).not.toBe("");
     const jobs = { jobs: [
       { name: "plan", conclusion: "success" },
-      { name: "step 4 / worker", conclusion: "success" }, { name: "step 4 / push", conclusion: "success" },
-      { name: "step 12 / worker", conclusion: "failure" }, { name: "step 12 / push", conclusion: "success" },
+      { name: "step 4 / worker", conclusion: "success", id: 401 }, { name: "step 4 / push", conclusion: "success", id: 402 },
+      { name: "step 12 / worker", conclusion: "failure", id: 1201 }, { name: "step 12 / push", conclusion: "success", id: 1202 },
       { name: "step 6 / worker", conclusion: "success" }, { name: "step 6 / push", conclusion: "failure" },
       { name: "step 7 / worker", conclusion: "success" },
       { name: "step 9 / worker / extra", conclusion: "success" }, { name: "integrate", conclusion: null },
     ] };
     const tsv = spawnSync("jq", ["-r", filter], { input: JSON.stringify(jobs), encoding: "utf8" });
     expect(tsv.status, tsv.stderr).toBe(0);
+    expect(tsv.stdout.split("\n")).toEqual(expect.arrayContaining(["12\tworker\tfailure\t1201", "6\tworker\tsuccess\t"]));
     const slurp = /\| (jq -Rn '[^']+')/.exec(run)?.[1] ?? "";
     const results = spawnSync("bash", ["-c", slurp], { input: tsv.stdout, encoding: "utf8" });
     expect(results.status, results.stderr).toBe(0);
@@ -831,7 +832,7 @@ describe("anvil-graph workflow", () => {
       const bin = join(dir, "bin");
       mkdirSync(bin, { recursive: true });
       reads.forEach((tsv, i) => { if (tsv !== null) writeFileSync(join(dir, `read-${i + 1}.tsv`), tsv); });
-      writeFileSync(join(bin, "gh"), `#!/bin/bash\nc=$(( $(cat "${dir}/count" 2>/dev/null || echo 0) + 1 ))\necho $c > "${dir}/count"\n[[ $c -le ${reads.length} ]] || c=${reads.length}\nf="${dir}/read-$c.tsv"\n[[ -f "$f" ]] || exit 1\ncat "$f"\n`, { mode: 0o755 });
+      writeFileSync(join(bin, "gh"), `#!/bin/bash\nif [[ "$*" == *"/actions/jobs/"*"/logs"* ]]; then echo "$*" >> "${dir}/logs-read"; echo "the worker's last line"; exit 0; fi\nc=$(( $(cat "${dir}/count" 2>/dev/null || echo 0) + 1 ))\necho $c > "${dir}/count"\n[[ $c -le ${reads.length} ]] || c=${reads.length}\nf="${dir}/read-$c.tsv"\n[[ -f "$f" ]] || exit 1\ncat "$f"\n`, { mode: 0o755 });
       writeFileSync(join(bin, "sleep"), `#!/bin/bash\necho slept >> "${dir}/sleeps"\n`, { mode: 0o755 });
       const res = spawnSync("bash", ["-c", run], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, REPO: "o/r", RUN_ID: "1", RUN_ATTEMPT: "1", ...env } });
       const count = (f: string) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8").trim().split("\n").filter(Boolean).length : 0);
@@ -845,7 +846,7 @@ describe("anvil-graph workflow", () => {
     const trusted = runStep(["18\tworker\tnone\n"], { WORKERS: "actions", STEPS: "10,12", STEPS_RESULT: "success", CLOUD_RESULT: "skipped" });
     expect(trusted).toMatchObject({ status: 0, reads: 0, results: { 10: "success", 12: "success" } });
     expect(runStep(["3\tcloud\tsuccess\n"], { WORKERS: "cloud", STEPS: "3", STEPS_RESULT: "skipped", CLOUD_RESULT: "success" })).toMatchObject({ reads: 0, results: { 3: "success" } });
-    expect(runStep(["4\tworker\tfailure\n4\tpush\tsuccess\n"], { WORKERS: "actions", STEPS: "4", STEPS_RESULT: "failure" })).toMatchObject({ status: 0, reads: 1, sleeps: 0, results: { 4: "worker: failure" } });
+    expect(runStep(["4\tworker\tfailure\t41\n4\tpush\tsuccess\t42\n"], { WORKERS: "actions", STEPS: "4", STEPS_RESULT: "failure" })).toMatchObject({ status: 0, reads: 1, sleeps: 0, results: { 4: "worker: failure" } });
     const late = runStep(["18\tworker\tnone\n18\tpush\tnone\n", null, "18\tworker\tsuccess\n18\tpush\tsuccess\n"]);
     expect(late).toMatchObject({ status: 0, reads: 3, sleeps: 2, results: { 18: "success" } });
     const never = runStep(["18\tworker\tsuccess\n18\tpush\tnone\n"]);
@@ -884,7 +885,7 @@ describe("anvil-graph workflow", () => {
       mkdirSync(temp);
       const output = join(temp, "output");
       writeFileSync(output, "");
-      const res = spawnSync("bash", ["-c", script], { cwd: work, encoding: "utf8", env: { ...GIT_ENV, PLAN: PLAN_REL, WAVE: wave, BASE: "dev", MAX_PARALLEL: "2", RUNNER_TEMP: temp, GITHUB_OUTPUT: output } });
+      const res = spawnSync("bash", ["-c", script], { cwd: work, encoding: "utf8", env: { ...GIT_ENV, PLAN: PLAN_REL, WAVE: wave, BASE: "dev", MAX_PARALLEL: "2", ATTEMPT: "0", RUNNER_TEMP: temp, GITHUB_OUTPUT: output } });
       const outputs = Object.fromEntries(readFileSync(output, "utf8").split("\n").filter(Boolean).map(l => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
       return { res, outputs, head: (ref: string) => sh(work, ["rev-parse", ref]) };
     }
