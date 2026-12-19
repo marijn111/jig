@@ -261,7 +261,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 - **Depends on**: Step 3
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/planOnly.test.ts __tests__/configCheck.test.ts __tests__/selfContained.test.ts`
 
-### Step 6 — Retry a wave: the integrate job
+### Step 6 — Retry a wave: the integrate job ✅ DONE (2026-12-19)
 - **Objective**: `ci/anvil-graph.yml` gains an `attempt` input (default `"0"`, checked against `^[0-9]+$` in the plan
   job beside `wave` and `max_parallel`), declared like `prior_runs`. Inside "Read the step jobs' results", the integrate
   job adds each job's `id` as the last column of its jobs read (so the existing `awk` and `jq` column positions hold),
@@ -307,7 +307,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/waveRetry.test.ts __tests__/graph.test.ts __tests__/ciWorkflows.test.ts __tests__/designCaptureReport.test.ts __tests__/report.test.ts`
 - **Attended follow-up**: A1
 
-### Step 8 — Union-merge additions-only conflicts
+### Step 8 — Union-merge additions-only conflicts ✅ DONE (2026-12-19)
 - **Objective**: a new pure bin `bin/conflict-class.mjs` (`--base`, `--ours`, `--theirs` file paths,
   `--format=verdict`) runs `git merge-file -p --diff3` on temporary copies and prints `ADDITIONS` when there is a
   base, every conflict block's base section is empty, and no line with a letter or digit appears in both sides of a
@@ -335,7 +335,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 - **Depends on**: Step 4
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/conflictUnion.test.ts __tests__/memoryUnion.test.ts __tests__/graph.test.ts __tests__/entrypoints.test.ts __tests__/selfContained.test.ts`
 
-### Step 9 — The plan-merged workflow
+### Step 9 — The plan-merged workflow ✅ DONE (2026-12-19)
 - **Objective**: a new template `ci/plan-merged.yml` whose first line is `# jig:requires ci.autoDispatch`. Trigger:
   `pull_request` `closed` into `{{config.ci.baseBranch}}`. Job condition: the pull request merged, its head repository
   is this repository, and `vars.JIG_PAUSE` is empty. Permissions: `contents: read`, `pull-requests: read`,
@@ -443,6 +443,17 @@ _No residuals at authoring._
 - **(→ Step 9)** `plan-from-pr --changed-files <file>` (Step 5) reads one `<status>\t<path>` line per file, the path whole after the first tab, so build the list with `gh api repos/<repo>/pulls/<n>/files --paginate --jq '.[] | "\(.status)\t\(.filename)"'`. Exit 0 prints the plan's path, exit 3 means not one added plan (skip, no dispatch), and exit 2 means a malformed or unreadable list, a pinned base whose bin predates the flag, or a config error; dispatch only on 0. Pass the pinned base's config with `--config`, so the plans directory is the base's. `--changed-files` refuses `--branch`, `--body-env`, `--body-file` and `--print-dir`.
 - **(→ Step 11)** README's list of the adapters that may be `null` (`README.md`, "Only `ci.awsRegion`, `ci.awsEnvironment`, … may be `null`") does not name `ci.autoDispatch`, which Step 5 made nullable (nor `design.capture`, which already was). Add it when documenting `ci.autoDispatch`, with the rule that only `true` renders the plan-merged workflow and config-check refuses any value but `true`, `false` and a reasoned `null`.
 - **(→ Step 9)** `plan-from-pr --changed-files` accepts any name the `SLUG` pattern allows, which includes names that are not valid branch names once prefixed (`x.lock.md` → `anvil/x.lock`, `a..md` → `anvil/a.`, `a..b.md` → `anvil/a..b`, refused by `git check-ref-format`). Before the ref read and the dispatch, refuse a slug whose `anvil/<slug>` fails `git check-ref-format --branch`, so an auto-dispatched run never starts a wave whose integration branch cannot exist.
+
+- **(→ Step 7)** The integrate job (Step 6) ends `success` on `3:RETRY` with `verdict=RETRY` and `head=` in its outputs, and bundles the steps that merged exactly as for INTEGRATED (`integrated.bundle` exists only when the head moved off the wave's start), so "Load the integrated head" works unchanged on a retry. The retried steps are in `integrate.json`'s `retry` array inside the `anvil-integrated-wave-<W>` artifact (`jq -r '.retry // [] | join(",")'`), not in a job output; Step 6 reads it nowhere. The integrate step passes `--retry`, and accepts a RETRY verdict at all, only when `inputs.attempt` matches `^0*[01]$`, the records download's outcome is `success` and the pinned `integrate.mjs` names `"--retry"`. The plan job checks `attempt` only against `^[0-9]+$`, which admits `08` and `09` that bash arithmetic refuses as octal, so compute publish's re-dispatch as `$((10#$ATTEMPT + 1))`; a RETRY only ever reaches publish at attempt 0 or 1. A `/decide` resume (`decision-relay.yml`) and the next-wave dispatch pass no `attempt`, so each starts the wave's retry budget at 0, as Approach 3 intends.
+
+- **(→ Step 11)** Document the additions-only union (Step 8) as it shipped: integrate unions a worker merge's conflict only when every conflicted path has a base, all three sides share one regular mode, every side is UTF-8 text with no NUL byte, the attributes of the merge's source tree and of HEAD leave it text-merged (`binary`, `-merge` and any merge driver escalate), it is not protected, under `.git`, `.github`, `.jig`, `jig` or `.claude/{agents,commands,rules,skills}`, generated, the plan, `*.json` or a lockfile (the four the plan names, `go.sum`, `bun.lockb` and any `*.lock`), and `jig/bin/conflict-class.mjs` classes it `ADDITIONS`, and writes the union built from the classified blocks (each block's ours lines, then its theirs lines). It never unions the base merge. A unioned step reads `resolved: "additions"` and `paths` in integrate's JSON, the merge commit's body names the paths, and the report's notes say `Step <N>'s additions-only conflicts in <paths> were union-merged`.
+- **(→ Step 11)** The additions union keeps every line both sides added, so two workers that add the same key with different values (`retry: 3` and `retry: 5` in a YAML or INI file) are unioned into a duplicate key; only the grade on the merged tree catches that. Say so beside the ordering-sensitive-list caveat in Open risks when documenting the union.
+- **(→ follow-up, no step)** The memory union (`unionResolve` in `bin/integrate.mjs`, which predates this plan) still writes `git merge-file --union`, which merges at git's ZEALOUS_ALNUM level: two memory appends 3 or fewer lines apart are fused and the base lines between them duplicated, and a trailing line both sides add without a letter or digit is written once. Step 8's additions union avoids this by writing the union `conflict-class.mjs` builds from its diff3 blocks; the memory union could do the same (`additionsUnion` falls back to OTHER on any non-addition, so it would need its own any-change union).
+- **(→ follow-up, no step)** `stageText` and `unionResolve` in `bin/integrate.mjs` check the resolved path out with `git checkout -- <file>`, which reads it as a pathspec: a conflicted top-level file whose name starts with `:` (say `:notes.md`, with a `notes.md` beside it) is committed right but leaves the worktree on the conflict-marker copy until the fold commit's reset. Pass `--literal-pathspecs` there, as `mergedAttributes` does for `ls-tree` (Step 8 review round 2, nit).
+
+- **(→ Step 11)** Document what `ci/plan-merged.yml` (Step 9) does for an adopter who sets `ci.autoDispatch: true`. Merging a pull request whose one change adds a plan under `plan.dir` now dispatches `anvil-graph.yml` on that plan from the base branch, with the default `wave`, `workers` and `max_parallel`. Any value of the repository variable `JIG_PAUSE`, `false` included, stops it. A run that skips, because the pull request is not one added plan or `anvil/<slug>` already exists, ends green with a notice. A fault ends red and dispatches nothing: an older base whose `plan-from-pr` lacks `--changed-files`, a plan name that is not a valid branch name once prefixed with `anvil/`, or a ref read that is neither a 404 nor the exact branch. Re-running a green plan-merged run before wave 1 publishes `anvil/<slug>` dispatches again, and the graph's concurrency group queues the duplicate, so cancel it.
+- **(→ follow-up, no step)** `bin/sync-jig.mjs`'s `switchedOff` renders a `# jig:requires` template for any value but absent, `null` and `false`, so `"ci.autoDispatch": "false"` renders `plan-merged.yml`. Step 3 pins that rendering for `true`, `"yes"` and `1` (`__tests__/optionalTemplates.test.ts:61`). Only config-check refuses the value, through `validate-shim` in `dod-checks`. Consider making sync-jig refuse a non-boolean value for a marker whose key is a `flag` adapter, with a case for `"false"`, `0` and `"yes"` in `__tests__/planMergedWorkflow.test.ts`. That reverses Step 3's pin, so it needs a person's call.
+- **(→ follow-up, no step)** In `ci/plan-merged.yml`'s ref read, write the jq classification as `found="$(… 2> /dev/null)" || found=""` rather than `… || true`. A body of one valid JSON value followed by garbage would then stop red, instead of being classed by its first value. GitHub sends no such body, so this is hardening only.
 
 ## Autonomous Decisions (taken during unattended implementation)
 
@@ -588,3 +599,120 @@ _No residuals at authoring._
 - **Effect on plan**: none — contained within Step 5.
 - **Plan impact**: minor
 - **Revisit if**: a plan file name that is not a valid branch name ever reaches the plan-merged workflow.
+
+### Decision (Step 6) — `--retry` is wired live although publish handles RETRY only from Step 7
+- **Encountered**: round 1's haiku reviewer blocked on the interim state: with `--retry` passed at attempt 0, a lone runner death answers RETRY, and until Step 7 publish still escalates, pushes and stops on it, now with no escalation entry to show.
+- **Options**: A — wire `--retry` as Step 6 specifies and leave the downstream gates to Step 7; B — hold `--retry` back until Step 7, against Step 6's Definition of Done line ("passes --retry only below attempt 2").
+- **Chosen**: A. The plan says "Nothing downstream changes in this step" and gives every gate to Step 7, in the same run and pull request. The interim state never runs: this repository's workflows render from the vendored `jig/ci` (v0.2.0, whose `jig/bin/integrate.mjs` names no `--retry`), and an adopter gets `ci/anvil-graph.yml` only from a release (A2), which follows Step 7. As a guard, the integrate step now also refuses a RETRY verdict it did not ask for (`--retry` not passed), so the cap of two retries is held by the workflow and not only by the bin. The round 2 reviewer checked this reasoning and answered "resolved".
+- **Effect on plan**: none — contained within Step 6; Step 7 must land before any release of this tree (A1 already verifies Step 7).
+- **Plan impact**: minor
+- **Revisit if**: Step 7 does not finish and a release is cut from the integration branch.
+
+### Decision (Step 6) — The worker-log read gives up after 120 seconds and says why `--retry` was withheld
+- **Encountered**: round 1 nits (opus, sonnet): a hung `gh api …/logs` read would spend the integrate job's 30 minutes, and a wave that escalates instead of retrying left no trace of why.
+- **Options**: A — `timeout 120` on each log read (a timeout is a failed read: no log, the step classes `unknown`) and one log line naming the attempt, the records download's outcome and the probe when `--retry` is withheld; B — leave both as the plan words them.
+- **Chosen**: A — both fail closed and change no verdict; a failed read already classes `unknown` by the plan's own rule.
+- **Effect on plan**: none — contained within Step 6.
+- **Plan impact**: none
+- **Revisit if**: a measured runner death's log takes longer than 120 s to serve.
+
+### Decision (Step 6) — Review rounds
+- **Encountered**: Step 6 touches a 🔴 file (`ci/anvil-graph.yml`), so round 1 ran three `code-review` tiers.
+- **Options**: n/a — the round log.
+- **Chosen**: round 1, tree `b862ea28`: code-review opus PASS (0 blockers, 0 should-fix, 3 nits), sonnet PASS (0, 0, 5 nits), haiku CHANGES_REQUESTED (1 blocker: `--retry` live before Step 7's publish gating; 1 should-fix: the Step 7 residual claimed the plan job's check made `attempt + 1` safe in base 10, while `08`/`09` pass it). Fixed: RETRY refused unless `--retry` was passed, the residual rewritten with the full gate and `$((10#$ATTEMPT + 1))`, `timeout 120` on the log read, the withheld-retry log line, and tests for a `--logs`-only and a `--retry`-only bin. Round 2, tree `ffdfe2b0`: code-review (default model) PASS, 0 blockers, 0 should-fix; blocker and should-fix both "resolved". Nits left as they are (sonnet, round 1 and 2): "`< /dev/null` and the numeric-id guard have no test", "the 'names both flags' test only checks substrings", "the read and integrate steps are not tested end to end" (Step 4's `failureClass.test.ts` covers infra → RETRY in the bin), "the `timeout 120` test only checks the text is present".
+- **Effect on plan**: none — contained within Step 6.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 8) — The additions check refuses more than the plan lists, never less
+- **Encountered**: the plan lists the path checks (stage-1 blob, regular non-binary file of one mode, not protected, not under `MEMORY_DIR_REFUSED`, not generated, not the plan, not JSON, not a lockfile, ADDITIONS) but not how "non-binary" is decided, whether the base's mode counts, or what a conflict with no conflict block in `git merge-file` classes as.
+- **Options**: A — read the plan literally (NUL check only, ours and theirs modes only, zero blocks counts as ADDITIONS); B — refuse anything the union could damage or that the project marked as never auto-merged.
+- **Chosen**: B. `additionsResolution` (`bin/integrate.mjs`) also requires all three stages to share one regular mode and each blob to be valid UTF-8 with no NUL byte; it classes the raw bytes, so a byte-order mark on one side only is a change to line 1. The path's `merge` attribute must be unspecified, set or `text` both in the tree the merge read (`attrSourceArgs`) and in HEAD, so `binary`, `-merge`, `merge=lfs` and any custom driver escalate even when integrate runs without `--merge-base`. Every basename ending in `.lock`, plus `go.sum` and `bun.lockb`, counts as a lockfile beside the plan's four. The plan path is compared normalized. Any error while checking (a temporary file that cannot be written, say) means no union, and a stopped merge that `git merge --abort` cannot undo is reset to HEAD or stops integrate. `isGenerated` is checked on all three sides, not only the base. `conflict-class.mjs` prints OTHER when `git merge-file` finds no conflict block, because then git's merge and `merge-file` disagree about the file. Its `--base` is optional: an absent one means add/add, so OTHER. Lines are compared trimmed, across every block of the file (a line both sides add in different blocks is refused too), and "a letter or digit" is Unicode (`\p{L}`, `\p{N}`). Every extra check only turns a union into today's escalation.
+- **Effect on plan**: none — contained within Step 8; the escalation path is unchanged.
+- **Plan impact**: minor
+- **Revisit if**: a real additions-only conflict escalates because of one of the extra checks and a person would have accepted the union.
+
+### Decision (Step 8) — The union written is the one classified, not `git merge-file --union`
+- **Encountered**: the plan says to resolve each path "with the `git merge-file --union` path `unionResolve` already uses". Review round 1 (all three tiers) showed that `--union` merges at git's ZEALOUS_ALNUM level while the `--diff3` classification runs at EAGER. The union then fuses blocks 3 or fewer lines apart and duplicates the base lines between them, and writes a shared `});` or blank line once. Those are silent wrong merges of conflicts the classifier had passed.
+- **Options**: A — keep `merge-file --union`, as the plan says; B — run `merge-file --union --diff3`, which happens to share the classifier's level; C — write the union `conflict-class.mjs` builds from the very blocks it classed (each block's ours lines, then its theirs lines, everything else as the diff3 output left it), staged through the same index path `unionResolve` ends in (`stageText`).
+- **Chosen**: C. It makes "what was classed" and "what is written" one computation, so no git level or config can split them. `unionResolve` keeps `--union` for the memory union, unchanged.
+- **Effect on plan**: the merged text differs from the plan's literal mechanism in the cases above, where it is now correct. Nothing else changes.
+- **Plan impact**: minor
+- **Revisit if**: a project wants a union to share the identical trailing lines both sides add (today it keeps both copies, as each side wrote them).
+
+### Decision (Step 8) — Shape of a resolved step's record and the merge commit
+- **Encountered**: the plan says to record `resolved: "additions"` "and the paths" on the step and in the run's notes, and to name the paths in the merge message, without naming the field or the wording.
+- **Options**: A — `paths` (the field a conflict step already uses for its paths), with `union` kept for memory-unioned paths only; B — a new field such as `additions`.
+- **Chosen**: A. A merged step now reads `{ step, status: "merged", union?, resolved: "additions", paths }`. `union` lists only the paths the memory union resolved and is left out when there are none. The note reads `Step <N>'s additions-only conflicts in <paths> were union-merged`. The merge commit's body is `Union-merged the additions-only conflicts in <paths>.` A conflict step's record is unchanged (`step`, `status`, `paths`, `reason`).
+- **Effect on plan**: Step 11's README text can quote these shapes.
+- **Plan impact**: minor
+- **Revisit if**: the report or metrics start reading `paths` on merged steps and need the two meanings kept apart.
+
+### Decision (Step 8) — Two of the memoryUnion cases change, not three
+- **Encountered**: the plan says three `__tests__/memoryUnion.test.ts` cases (`:458-493`) append to `.claude/memory/area.md` and would now class ADDITIONS. Only two failed: "unions only reviewer memory … no merge base" and "unions nothing more when the merge base turns the union off …". The third in that range still unions the file through the memory union, which runs first.
+- **Options**: A — change only the two cases that now union as additions; B — change all three.
+- **Chosen**: A. Each changed worker now rewrites the `- base` line, so the conflict stays real. A new case, "with the memory union off, still unions a memory file both workers only appended to, as additions", shows the additions union taking such a file.
+- **Effect on plan**: none — contained within Step 8.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 8) — Review rounds
+- **Encountered**: Step 8 touches two 🔴 files (`bin/conflict-class.mjs`, `bin/integrate.mjs`), so round 1 ran three `code-review` tiers in parallel, and each later round ran one `code-review` at its default model.
+- **Options**: n/a (the headless review protocol).
+- **Chosen**: two rounds.
+  - **Round 1**, tree `43e34d88e87cb5688d9c6ed587ff5d0b490fe80e`:
+    - opus: CHANGES_REQUESTED, 1 blocker, 2 should-fix.
+    - sonnet: CHANGES_REQUESTED, 2 blockers, 2 should-fix.
+    - haiku: CHANGES_REQUESTED, 1 blocker, 2 should-fix.
+    - The blockers: the `--union` write disagreed with the `--diff3` classification, and a stripped BOM let a line-1 change class as ADDITIONS.
+    - All were fixed, along with every should-fix: exact-output tests, attributes read from HEAD too, a cross-block shared line, and fail-closed errors and abort. See the decisions above.
+  - **Round 2**, tree `08da45d8cebb92f1b09b4ddaab3def753f45d57c`: `code-review` (default model) returned PASS, 0 blockers, 0 should-fix, and "resolved" for all nine round-1 items. Its one nit is logged here and not fixed: "`stageText` (`git checkout -- file`) reads the path as a pathspec … for a file named `:notes.md` with a `notes.md` beside it, the probe committed the correct union but checked out `notes.md` instead … Fix: `git(root, ["--literal-pathspecs", "checkout", "--", file])`". The commit is right, and integrate's fold commit resets the worktree to it (`commitText`), so only a later merge in the same run could trip on the stale file. It is carried as a follow-up residual.
+  - Also logged, not fixed: the memory union's own `--union` fusing, which predates this step (follow-up residual), and same-key unions in YAML (Step 11 residual).
+- **Effect on plan**: none — contained within Step 8.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 9) — How the ref read tells a started plan from a new one
+- **Encountered**: the plan says a 404 from `repos/<repo>/git/ref/heads/anvil/<slug>` means "not started", a hit means skip, and any other answer stops. It does not say how the job reads the status from `gh api`, or what counts as a hit. Round 1's haiku reviewer cited GitHub's "Get a reference" docs: a ref that does not exist can answer 200 with an array of the refs it prefixes. A 200 would then skip a new plan `auth` while `anvil/auth-oauth` exists.
+- **Options**: A — `gh api --include`, read the status from the first line, and skip only when the 200 body names exactly `refs/heads/anvil/<slug>` (an object with that `.ref`, or an array that holds it). A 200 array without it counts as absent and dispatches; any other 200 body stops. B — read `repos/<repo>/branches/<branch>` instead. C — treat any 200 as a hit.
+- **Chosen**: A — it keeps the endpoint the plan names and reads the HTTP status rather than gh's error wording. Only an exact match skips, so a prefix answer cannot hide a new plan. A 200 array without the exact ref says the branch does not exist, so it dispatches. That is a narrow reading of the plan's "any other answer stops": the round-2 reviewer flagged it as a departure from the wording that is defensible. An empty, non-JSON or other-ref 200 body, a 200 with a non-zero gh exit, a 403, a 409, a 500 and a gh that printed nothing each stop red without dispatching. The spec pins every one of these.
+- **Effect on plan**: none — contained within Step 9. The singular endpoint may well answer 404 for every miss, in which case the array path is purely defensive. A3 proves the live answer.
+- **Plan impact**: minor
+- **Revisit if**: A3 shows the endpoint answering an exact miss with anything but 404 or a prefix array.
+
+### Decision (Step 9) — Which outcomes end green, which end red, and no setup-node
+- **Encountered**: the plan says dispatch only on exit 0 and a 404, but not whether each non-dispatch ends the job green or red. It also leaves open whether the job sets up Node, given "the template installs nothing".
+- **Options**: A — the expected non-dispatches end green with a `::notice::`: plan-from-pr's exit 3 (not one added plan, which is most merged pull requests) and an existing `anvil/<slug>`. Every fault ends red with an `::error::`: a base without `jig.config.json` or `jig/bin/plan-from-pr.mjs`, plan-from-pr's exit 2 (an older base without `--changed-files`, or a malformed list), a changed-files listing that fails, a slug whose `anvil/<slug>` fails `git check-ref-format --branch`, and any other answer to the ref read. B — every non-dispatch ends green.
+- **Chosen**: A — a red run is the only signal a person sees when a plan they expected to start did not. The common case, a merged pull request that is not a plan, stays quiet. There is no `actions/setup-node`: the runner's Node runs the pinned zero-dependency bin, as the `dod-checks` job already does when it runs the base's `plan-from-pr.mjs` before its own setup-node. `__tests__/adoption.test.ts` also gains an assertion that the seventh template ships in the adopter's `jig/ci` while six workflows render.
+- **Effect on plan**: none — contained within Step 9.
+- **Plan impact**: minor
+- **Revisit if**: red runs on stale bases become noise once every base carries this release's bins.
+
+### Decision (Step 9) — A non-boolean `ci.autoDispatch` still renders the workflow; config-check stays the guard
+- **Encountered**: round 1's haiku reviewer, should-fix: "bin/sync-jig.mjs:159-164,334 — switchedOff renders the workflow for any non-null, non-false ci.autoDispatch ("false", "yes", 0 all render …), while the flag refusal lives only in config-check, which sync never runs; refuse non-boolean flag values in the render path and test it". Also its test half: "the render helper never tries a non-boolean flag".
+- **Options**: A — leave sync-jig as Step 3 built it and log it. B — make sync-jig refuse a non-boolean value for a marker whose key is a `flag` adapter.
+- **Chosen**: A — Step 3 deliberately renders a marked template for `true`, `"yes"` and `1`, and `__tests__/optionalTemplates.test.ts:61` pins that. Reversing it is outside Step 9's Files. The typo is caught elsewhere. config-check refuses any `ci.autoDispatch` but `true`, `false` and a reasoned `null`, and `dod-checks` runs it on every pull request through `node jig/bin/validate-shim.mjs jig --project .`, which calls `checkConfig`. `config.schema.json` also types the key boolean-or-null, and this step's spec pins that config-check refuses `"true"` for it. The round-2 reviewer confirmed the rationale and repeated the item as should-fix, so it is logged here and carried as a follow-up residual.
+- **Effect on plan**: none for Steps 10 and 11; a follow-up residual.
+- **Plan impact**: minor
+- **Revisit if**: a project renders without running config-check, or a second flag-gated template appears.
+
+### Decision (Step 9) — Review rounds
+- **Encountered**: the adversarial review this step requires. `ci/plan-merged.yml` is 🔴, so round 1 ran three `code-review` tiers in parallel, and the later round ran one `code-review` at its default model. No file is user-facing, so there was no `design-review`.
+- **Options**: A — the rounds below. B — n/a.
+- **Chosen**: A.
+  - Round 1, tree e15242e9a7699fcc159e2b9b7078fd9243653e72:
+    - opus: PASS, 0 blockers, 0 should-fix.
+    - sonnet: PASS, 0 blockers, 0 should-fix.
+    - haiku: CHANGES_REQUESTED, 1 blocker (a 200 prefix array would skip a new plan, fixed by the first decision above) and 2 should-fix. The array-body tests were added; the non-boolean flag item was logged in the decision above.
+    - Opus's nit about the changed-files listing going red without an `::error::` was fixed in the same pass.
+  - Round 2, tree d1d996472dc6c8ecf2d44763220d181e5b3eacf1, code-review at its default model: PASS, 0 blockers. The round-1 blocker and the array-body half of the test item are resolved. The should-fix list repeats only the logged non-boolean flag item, in two parts. That round is final.
+  - Logged and left, round 2 nit: "`|| true` throws away jq's exit status", so a body of one valid JSON value followed by garbage is classed by its first value. GitHub sends no such body.
+  - Logged and left, round 1 nits:
+    - Re-running a green plan-merged run before wave 1 publishes `anvil/<slug>` dispatches again, and the graph's concurrency group queues the duplicate. Carried to Step 11's README.
+    - A plan named `foo-s1.md` shares a branch name with plan `foo`'s Step 1 worker. This predates the step: `branchSlugs` already has it.
+    - For `pull_request` events the workflow file comes from the merge ref, so a same-repo pull request closed unmerged runs its own copy of this file. Its author already holds write access.
+    - `base.sha` on a closed event may be older than the true pre-merge tip. It is still the base's code; an older base fails closed.
+    - The step order (pin before dispatch) is not pinned. Swapped, the job stops red.
+- **Effect on plan**: none.
+- **Plan impact**: minor
+- **Revisit if**: n/a.
