@@ -225,7 +225,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 - **Depends on**: none
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/optionalTemplates.test.ts __tests__/syncJig.test.ts __tests__/configCheck.test.ts __tests__/selfContained.test.ts`
 
-### Step 4 — Classify unfinished steps, and RETRY behind a flag
+### Step 4 — Classify unfinished steps, and RETRY behind a flag ✅ DONE (2026-12-19)
 - **Objective**: a new pure bin `bin/failure-class.mjs` (`--conclusion <text>`, `--record <file>`, `--fragment`, `--artifact`,
   `--log <file>`, `--format=verdict|json`; an absent flag means no record, no fragment, no `anvil-step-<N>` artifact
   or no log) classes an unfinished step. `infra` needs every sign: a conclusion of `worker: failure`, no record, no
@@ -247,7 +247,7 @@ becomes either automatic or a precisely classified escalation. This is release 1
 - **Depends on**: Step 1, Step 2
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/failureClass.test.ts __tests__/graph.test.ts __tests__/entrypoints.test.ts __tests__/selfContained.test.ts`
 
-### Step 5 — The autoDispatch flag and a plan-only check
+### Step 5 — The autoDispatch flag and a plan-only check ✅ DONE (2026-12-19)
 - **Objective**: `ci.autoDispatch` becomes a key: boolean-or-null in the closed `ci` object of `config.schema.json`,
   outside `required`, and named in the schema's list of nullable adapters; an `ADAPTERS` entry of a new type `flag`
   (accepts `true` or `false`), optional and nullable, with `DEFAULTS` null, as `ci.awsEnvironment` is. The pinned
@@ -438,6 +438,12 @@ _No residuals at authoring._
 - **(→ Step 5)** `# jig:requires <key>` (Step 3) switches a template off only for absent, `null` or `false`. A `ci.autoDispatch` that reaches the config as any other value, the string `"false"` included, renders the template. The `flag` adapter type must therefore refuse every value but `true`, `false` and (nullable) `null`. config-check already refuses a marker whose key is not an adapter, so `ci.autoDispatch` has to be in `ADAPTERS` before Step 9's template lands, or `config-check` turns red on it.
 - **(→ follow-up, no step)** Harden the requires marker against near misses, which review round 1 of Step 3 logged as nits: make `sync-jig` refuse a byte-order mark before `# jig:requires` and near-miss spellings (`# jig:require`, `# JIG:requires`, `# jig: requires`), which today render the template always; read the template for the marker inside `add`'s error collection; and make config-check's unknown-key message name only the files whose marker names the key.
 
+- **(→ Step 6)** `integrate.mjs` (Step 4) reads `<logs>/step-<N>.log` only as a regular file reached through no symlink, and only its last 256 KiB; `--logs <dir>` takes a value and `--retry` takes none. RETRY exits 3 with `"verdict": "RETRY"` and `"retry": [<N>, …]` in its JSON (`retry` is absent on any other verdict), so the job reads `jq -r '.retry // [] | join(",")'`. Both flags appear in the pinned bin's usage string and header, which the probe can grep for. The classing needs the results read to keep writing exactly `worker: failure` for a worker that failed beside a push that succeeded. Pass `--retry` only when "Download the step workers' records" succeeded: it is `continue-on-error` and has no `id`, so give it one and test `steps.<id>.outcome == 'success'` (its `conclusion` is always success): `--retry` needs `--records`, and a records directory that is missing altogether reads as "no artifact" for every step.
+
+- **(→ Step 9)** `plan-from-pr --changed-files <file>` (Step 5) reads one `<status>\t<path>` line per file, the path whole after the first tab, so build the list with `gh api repos/<repo>/pulls/<n>/files --paginate --jq '.[] | "\(.status)\t\(.filename)"'`. Exit 0 prints the plan's path, exit 3 means not one added plan (skip, no dispatch), and exit 2 means a malformed or unreadable list, a pinned base whose bin predates the flag, or a config error; dispatch only on 0. Pass the pinned base's config with `--config`, so the plans directory is the base's. `--changed-files` refuses `--branch`, `--body-env`, `--body-file` and `--print-dir`.
+- **(→ Step 11)** README's list of the adapters that may be `null` (`README.md`, "Only `ci.awsRegion`, `ci.awsEnvironment`, … may be `null`") does not name `ci.autoDispatch`, which Step 5 made nullable (nor `design.capture`, which already was). Add it when documenting `ci.autoDispatch`, with the rule that only `true` renders the plan-merged workflow and config-check refuses any value but `true`, `false` and a reasoned `null`.
+- **(→ Step 9)** `plan-from-pr --changed-files` accepts any name the `SLUG` pattern allows, which includes names that are not valid branch names once prefixed (`x.lock.md` → `anvil/x.lock`, `a..md` → `anvil/a.`, `a..b.md` → `anvil/a..b`, refused by `git check-ref-format`). Before the ref read and the dispatch, refuse a slug whose `anvil/<slug>` fails `git check-ref-format --branch`, so an auto-dispatched run never starts a wave whose integration branch cannot exist.
+
 ## Autonomous Decisions (taken during unattended implementation)
 
 ### Decision (Step 1) — The report's JSON question carries `kind: null` when the entry has none
@@ -515,3 +521,70 @@ _No residuals at authoring._
 - **Effect on plan**: none
 - **Plan impact**: minor
 - **Revisit if**: a near-miss marker spelling ever reaches a shipped template.
+
+### Decision (Step 4) — What counts as a worker's fragment, an artifact and a `worker: failure` conclusion
+- **Encountered**: the step names "no fragment", "no artifact" and "a conclusion of `worker: failure`" as signs of a runner death, without saying how integrate reads them.
+- **Options**: A — fragment: the worker branch's `escalations.md` holds an open question the plan does not already hold, or cannot be asked; artifact: anything at `<records>/anvil-step-<N>`; conclusion: exactly `worker: failure` after trimming. B — fragment: any `escalations.md` file on the branch; artifact: only a directory there. C — conclusion: any text containing `worker: failure`.
+- **Chosen**: A — a retried worker restarts from the branch its earlier attempt pushed, which still carries its answered question (the case `escalationFragment` already skips), so B would turn a second runner death into a `real` step and never retry it. Anything at the artifact path, a symlink included, counts as an artifact, so a doubtful step is never retried. `worker: failure` alone is what the results read writes when the worker died and push had nothing to push (`ci/anvil-step.yml` push job); `worker: failure, push: failure` is another failure and classes `unknown`. Without `--records`, integrate knows of no artifact.
+- **Effect on plan**: none — contained within Step 4. Step 6 writes the logs and passes `--logs` and `--retry`.
+- **Plan impact**: minor
+- **Revisit if**: a measured runner death leaves a different push conclusion, or an `anvil-step-<N>` artifact.
+
+### Decision (Step 4) — The shapes of the RETRY report, the limited question and option A
+- **Encountered**: the step names the RETRY verdict, the limited question and option A's two pointers, but not their exact text or fields.
+- **Options**: A — `retry: [steps]` only on a RETRY report, its withheld escalations dropped and a note added; the limited question names the limit and the record's `reset_at` when it is an ISO time, else says the reset could not be read; option A names the `anvil-step-<N>` artifact when a record or an artifact exists, else the step's worker job log. B — `retry: []` on every report.
+- **Chosen**: A — no report gains a `retry` key unless it retries, and Step 6's `jq '.retry // []'` reads both. A failed step does gain a `class` key on every report, with or without `--retry`; the graph reads only `verdict`, `head`, `escalations` and `asked` from the report. The plan makes a `real` step's `kind: question`, the limited question and option A's two pointers unconditional, so those change without `--retry` too; only RETRY waits for the flag. The limited question keeps the did-not-finish reason (the job conclusions) and an unaskable fragment's problem before the reset. The record comes from the worker's artifact, so `reset_at` must be exactly `YYYY-MM-DDTHH:MM:SS[.mmm]Z` and parse as a date, and `limit` must be `session` or `weekly`, before either reaches the plan. `failure-class.mjs` reads at most the last 256 KiB of a log, refuses a symlink, and exits 0 on every classing, 1 on usage, as `usage-limit.mjs` does.
+- **Effect on plan**: none — contained within Step 4.
+- **Plan impact**: minor
+- **Revisit if**: Step 6 or 7 needs `retry` on every report.
+
+### Decision (Step 4) — RETRY needs the records, grades nothing, and doubts an unread branch
+- **Encountered**: review round 1 found that `--retry` without `--records`, or with a records path that cannot be read, read a step's artifact as absent. It also found that the in-process grade ran before RETRY was decided, and that a failed fetch hid a question left on the worker's branch.
+- **Options**: A — refuse `--retry` without `--records` (exit 2), count any `anvil-step-<N>` path error other than "not found" as an artifact, decide RETRY before the grade and skip it, and class a step `unknown` when its branch's fetch failed and `git ls-remote --exit-code` did not answer "no such branch" (exit 2). B — leave these to Step 6's wiring.
+- **Chosen**: A — the plan says `infra` needs every sign and a retried wave grades nothing, and the bin is the contract Step 6 wires. A records directory that does not exist at all still means no artifact: download-artifact uploads nothing when every worker of the wave died, which is the case RETRY exists for. Step 6 should therefore pass `--retry` only when the records download step succeeded (residual).
+- **Effect on plan**: Step 6 passes `--retry` only after a successful records download.
+- **Plan impact**: minor
+- **Revisit if**: download-artifact turns out to fail when no artifact matches its pattern.
+
+### Decision (Step 4) — The shutdown line stays a 40-line window, as the plan says
+- **Encountered**: review round 1 (code-review, haiku) noted that a worker that prints the shutdown line at the start of a line, leaves no `.anvil-runs` files and fails could class `infra`. It proposed accepting only the line followed by `##[error]The operation was canceled.` or nothing.
+- **Options**: A — keep the plan's rule: the line at the start of one of the last 40 lines. B — require it to be the last line but for the cancel line.
+- **Chosen**: A — the window is the plan's decided contract (Approach 2 and the Step 4 objective, with a mid-log fixture), and B would refuse a real death whose log gains one more runner line. A forged death also needs no record, no fragment and no artifact. It costs at most the two retries the attempt cap allows, then escalates as today. No merge, push or question is lost: RETRY drops only the forged step's own did-not-finish entry.
+- **Effect on plan**: none.
+- **Plan impact**: minor
+- **Revisit if**: a retry is ever observed on a step whose runner did not die.
+
+### Decision (Step 4) — Review rounds
+- **Encountered**: Step 4 has two 🔴 files (`bin/failure-class.mjs`, `bin/integrate.mjs`), so round 1 ran three `code-review` tiers in parallel and later rounds one `code-review` at its default model.
+- **Options**: A — the rounds below. B — n/a.
+- **Chosen**: A. Round 1, tree cc0d31f0: code-review opus 0 blockers / 1 should-fix; sonnet 0 / 2; haiku 1 / 5. Every blocker and should-fix was fixed except haiku's worker-producible shutdown line, which was declined (the decision above), and haiku's report-shape item, answered by correcting this file. Round 2, tree 56e0fe60: code-review (default model) 0 blockers / 1 should-fix, the declined shutdown-line item repeated. It judged the round-1 blocker and every fixed item resolved; that round is final. Logged and left: code-review round 2, nit, "no test shows a base-merge conflict blocking RETRY". It goes through the same escalation-count guard the worker-merge conflict test covers. Round 1 nits left: `--retry` and `--logs` are accepted silently by `grade` and `escalate`, as `--records` already is; a record's `decision` text reaches the plan through `clean()` and keeps `·` (pre-existing, and the parser still reads its own `kind`); the CLI's `--record` follows a symlink, which integrate never passes it.
+- **Effect on plan**: none.
+- **Plan impact**: minor
+- **Revisit if**: n/a.
+
+### Decision (Step 5) — A malformed or unreadable changed-files list exits 2, and `--changed-files` stands alone
+- **Encountered**: the plan says `plan-from-pr --changed-files` exits 0 for one added plan and "exit 3 otherwise", but not what a list line without a `<status>\t<path>` shape, an unreadable file, or `--changed-files` given with `--branch`, `--body-env`, `--body-file` or `--print-dir` does.
+- **Options**: A — exit 2 for all of these, the bin's existing "usage or config error" code, and keep 3 for a well-formed list that is not one added plan; B — exit 3 for everything that is not a hit.
+- **Chosen**: A — a malformed list means the workflow that wrote it is broken, which is not the same answer as "this pull request is not plan-only", and the bin already separates "no plan named" (3) from an error (2). Both codes dispatch nothing, so the plan-merged workflow (Step 9) fails closed either way. Mixing `--changed-files` with the body or branch sources would make "first hit wins" ambiguous, so the combination is refused rather than ordered.
+- **Effect on plan**: Step 9's workflow can tell a skip (3) from a broken list or an older base without the flag (2); a residual for Step 9 records this.
+- **Plan impact**: minor
+- **Revisit if**: the plan-merged workflow needs a malformed list to be a silent skip.
+
+### Decision (Step 5) — `__tests__/selfContained.test.ts` changes although the step's Files list omits it
+- **Encountered**: the plan gives `ci.autoDispatch` a `DEFAULTS` null, as `ci.awsEnvironment` has. `__tests__/selfContained.test.ts` pins the exact set of `DEFAULTS` keys (`DEFAULT_KEYS`), and it is in the step's own Verification command, so it turns red unless the pin gains the key.
+- **Options**: A — add `ci.autoDispatch` to `DEFAULT_KEYS`; B — leave `DEFAULTS` without the key.
+- **Chosen**: A — the Objective names the `DEFAULTS` entry explicitly, and the pin exists to make that list a reviewed change.
+- **Effect on plan**: none — contained within Step 5.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 5) — Review rounds
+- **Encountered**: the adversarial review this step requires. The step is Medium, its files are 🟡/🟢 and none is user-facing, so one `code-review` and no `design-review`.
+- **Options**: A — end on the first quiet clean round and log its notes; B — fix the notes and run another round.
+- **Chosen**: A — Round 1, tree 33646a011fdee6b6340b763ba1f13073abb603c6, one `code-review` at its default model: verdict PASS, 0 blockers, 0 should-fix. A nit never starts a round. Its three 🟢 notes are logged here unchanged:
+  - "the slug pattern accepts names that git refuses as branch names": `x.lock.md`, `a..md` and `a..b.md` pass `SLUG` but `anvil/x.lock`, `anvil/a.` and `anvil/a..b` fail `git check-ref-format`. The plan pins "matches SLUG", so the check stays as written; it is carried to Step 9 as a residual.
+  - "`added\tdocs/plans/x.md/` exits 0 and prints `docs/plans/x.md/`", because `path.posix.basename` and `dirname` drop a trailing slash. The files API never reports such a path.
+  - "no command-line test passes `--config` together with `--changed-files`" (only `planFromChanges` is tested with it; the reviewer probed the command line and got `specs/y.md`, exit 0), and the combination test leaves out `--body-env` (the reviewer probed it: exit 2).
+- **Effect on plan**: none — contained within Step 5.
+- **Plan impact**: minor
+- **Revisit if**: a plan file name that is not a valid branch name ever reaches the plan-merged workflow.
