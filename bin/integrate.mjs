@@ -22,9 +22,13 @@
  *   merged     `<remote>/anvil/<slug>-s<N>` (fetched first, unless --no-fetch) merged with --no-ff. Conflicts on
  *              regular files under `.claude/agent-memory/` (reviewer memory every worker appends to), or under the
  *              `memory.dir` that `jig.config.json` names at `<remote>/<merge-base>` (memory-union.mjs; without
- *              --merge-base, reviewer memory only), resolve as the union of both sides; any other conflict, or a
- *              symlink there, aborts that merge and escalates
- *              with the conflicting paths. A merge that changes the plan's Definition of Done, Escalations,
+ *              --merge-base, reviewer memory only), resolve as the union of both sides. When every other conflicted
+ *              path is additions-only (`additionsResolution`: a text file with a base that is not protected,
+ *              generated, the plan, JSON or a lockfile, and that conflict-class.mjs classes ADDITIONS), each is
+ *              written as the union conflict-class.mjs built from the blocks it classed, and named in the merge
+ *              commit, the step's `resolved: "additions"` and `paths`, and the report's notes; never in the merge
+ *              of --merge-base. Any other conflict, or a symlink there, aborts that merge and
+ *              escalates with the conflicting paths. A merge that changes the plan's Definition of Done, Escalations,
  *              Residuals or Autonomous Decisions chapters, which headings carry ✅ DONE, or any step's heading,
  *              `Depends on` or `**Files**` text (or adds a step-heading lookalike), is undone and escalated. The
  *              next step is still tried.
@@ -71,14 +75,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { MEMORY_DIR_REFUSED } from "./config-check.mjs";
+import { additionsUnion } from "./conflict-class.mjs";
 import { slugOf } from "./dod-stop-gate.mjs";
 import { collectLines, gradePlan } from "./dod-run.mjs";
 import { failureClass, readLog } from "./failure-class.mjs";
 import { FRAGMENT_KINDS, appendToChapter, changedChapters, foldFragments, fragmentDir, fragmentProblem, rerouteResiduals, stampedSteps } from "./fragments.mjs";
 import { parseEscalations } from "./decide.mjs";
 import { integrationBranch, workerBranch } from "./graph.mjs";
+import { protectedRule } from "./guardrail.mjs";
 import { attrSourceArgs, readMemoryDir, underDir } from "./memory-union.mjs";
 import { parsePlan } from "./plan-lint.mjs";
+import { isGenerated } from "./sync-jig.mjs";
 
 export const UNION_PATHS = /^\.claude\/agent-memory\//;
 export const MAX_GRADE_ESCALATIONS = 20;
@@ -87,6 +95,8 @@ const FORMATS = ["json", "text", "verdict"];
 const ESCALATIONS = FRAGMENT_KINDS.find(k => k.key === "escalations");
 const RED = new Set(["RED", "INVALID"]);
 const REGULAR = new Set(["100644", "100755"]);
+const LOCKFILES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "go.sum", "bun.lockb"]);
+const TEXT_MERGE = new Set(["unspecified", "set", "text"]);
 
 function git(root, args, { input, env } = {}) {
   const res = spawnSync("git", ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", ...args], { cwd: root, encoding: "utf8", input, env: env ? { ...process.env, ...env } : undefined, maxBuffer: 1 << 28 });
@@ -190,9 +200,13 @@ function unionResolve(root, file, stages) {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   }
-  if (merged === null) return false;
+  return merged !== null && stageText(root, file, stages, merged);
+}
+
+/** Stages `text` as the resolution of an unmerged path, in our side's mode, and checks it out; false when it cannot. */
+function stageText(root, file, stages, text) {
   const mode = (stages.find(s => s.stage === 2) ?? stages.find(s => s.stage === 3)).mode;
-  const sha = git(root, ["hash-object", "-w", "--stdin"], { input: merged });
+  const sha = git(root, ["hash-object", "-w", "--stdin"], { input: text });
   if (sha.code !== 0) return false;
   if (git(root, ["update-index", "--cacheinfo", `${mode},${sha.out},${file}`]).code !== 0) return false;
   return git(root, ["checkout", "--", file]).code === 0;
@@ -213,18 +227,75 @@ export function mergedAttributes(root, pre, attrTree) {
   return { files: diff.raw.split("\0").filter(isAttributes).filter(f => entry("HEAD", f) !== entry(attrTree, f)) };
 }
 
-/** `{ status: "merged", union? }` or `{ status: "conflict", paths, reason }` for merging `ref` into HEAD, attributes from `attrTree`. */
-export function mergeStep(root, ref, message, idArgs = identity(root), { memoryDir = null, attrTree = null } = {}) {
+/** A blob's bytes, or null when it cannot be read. */
+function blobBytes(root, sha) {
+  const res = spawnSync("git", ["--no-replace-objects", "cat-file", "blob", sha], { cwd: root, maxBuffer: 1 << 28 });
+  return res.status === 0 ? res.stdout : null;
+}
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const isUtf8 = bytes => {
+  try {
+    UTF8.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** True when `file`'s `merge` attribute, read from `tree` (null: the empty tree), is the built-in text merge. */
+function textMerged(root, file, tree) {
+  const attr = git(root, [...attrSourceArgs(root, tree), "check-attr", "-z", "merge", "--", file]);
+  return attr.code === 0 && TEXT_MERGE.has(attr.raw.split("\0")[2]);
+}
+
+/**
+ * The text to resolve an unmerged path with as the union of both sides, or null when it may not be: it needs a base,
+ * all three stages regular files of one mode whose blobs are UTF-8 text with no NUL byte, a `merge` attribute that is
+ * the built-in text merge both in `attrTree` (as the merge read it) and in HEAD, no guardrail protection, no place
+ * under a directory memory union refuses, no generated header, not the plan, not JSON and not a lockfile, and
+ * conflict-class.mjs has to class it ADDITIONS; the text is the union it built from the blocks it classed. Any error
+ * reads as null.
+ */
+export function additionsResolution(root, file, stages, { plan = null, attrTree = null } = {}) {
+  try {
+    const [base, ours, theirs] = [1, 2, 3].map(n => stages.find(s => s.stage === n));
+    if (!base || !ours || !theirs || stages.length !== 3) return null;
+    if (!REGULAR.has(base.mode) || ours.mode !== base.mode || theirs.mode !== base.mode) return null;
+    if ((plan !== null && file === path.posix.normalize(plan)) || protectedRule(file, { root }) || MEMORY_DIR_REFUSED.test(file)) return null;
+    const name = path.posix.basename(file).toLowerCase();
+    if (name.endsWith(".json") || name.endsWith(".lock") || LOCKFILES.has(name)) return null;
+    const head = git(root, ["rev-parse", "-q", "--verify", "HEAD^{commit}"]).out;
+    if (!head || !textMerged(root, file, attrTree) || !textMerged(root, file, head)) return null;
+    const bytes = [base, ours, theirs].map(s => blobBytes(root, s.sha));
+    if (bytes.some(b => b === null || b.includes(0) || !isUtf8(b) || isGenerated(b.toString("utf8")))) return null;
+    return additionsUnion({ base: bytes[0], ours: bytes[1], theirs: bytes[2] });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `{ status: "merged", union?, resolved?, paths? }` or `{ status: "conflict", paths, reason }` for merging `ref` into
+ * HEAD, attributes from `attrTree`. With `additions` (`{ plan }`, worker merges only), a conflict left after the
+ * memory union is resolved with `additionsResolution` when every path left has one, and the merge commit and the
+ * result (`resolved: "additions"`, `paths`) name those paths. Throws when a stopped merge cannot be undone.
+ */
+export function mergeStep(root, ref, message, idArgs = identity(root), { memoryDir = null, attrTree = null, additions = /** @type {{ plan: string | null } | null} */ (null) } = {}) {
   const merge = git(root, [...attrSourceArgs(root, attrTree), ...idArgs, "merge", "--no-ff", "--no-edit", "-m", message, ref]);
   if (merge.code === 0) return { status: "merged" };
   const unmerged = unmergedEntries(root);
   const unions = f => UNION_PATHS.test(f) || underDir(memoryDir, f);
   const blocking = [...unmerged].filter(([f, stages]) => !unions(f) || !unionResolve(root, f, stages)).map(([f]) => f);
-  if (unmerged.size && !blocking.length) {
-    const commit = git(root, [...idArgs, "commit", "-q", "--no-verify", "-m", message]);
-    if (commit.code === 0) return { status: "merged", union: [...unmerged.keys()] };
+  const texts = additions && blocking.length ? blocking.map(f => additionsResolution(root, f, unmerged.get(f), { plan: additions.plan, attrTree })) : [];
+  const resolved = texts.length && texts.every(t => t !== null) && blocking.every((f, i) => stageText(root, f, unmerged.get(f), texts[i])) ? blocking : [];
+  if (unmerged.size && (!blocking.length || resolved.length)) {
+    const named = resolved.map(p => clean(p, 120));
+    const commit = git(root, [...idArgs, "commit", "-q", "--no-verify", "-m", named.length ? `${message}\n\nUnion-merged the additions-only conflicts in ${named.join(", ")}.` : message]);
+    const union = [...unmerged.keys()].filter(f => !resolved.includes(f));
+    if (commit.code === 0) return { status: "merged", ...(union.length ? { union } : {}), ...(named.length ? { resolved: "additions", paths: named } : {}) };
   }
-  git(root, ["merge", "--abort"]);
+  if (git(root, ["merge", "--abort"]).code !== 0 && git(root, ["reset", "-q", "--hard", "HEAD"]).code !== 0) throw new Error(`cannot undo the stopped merge of ${ref}: git merge --abort and git reset --hard HEAD failed`);
   const paths = blocking.map(p => clean(p, 120));
   return { status: "conflict", paths, reason: paths.length ? `conflicts in ${paths.join(", ")}` : clean(merge.err || merge.out, 300) || "the merge failed" };
 }
@@ -576,7 +647,7 @@ export async function integrate(opts) {
       continue;
     }
     const pre = git(root, ["rev-parse", "HEAD"]).out;
-    const merged = mergeStep(root, ref, `integrate: merge ${worker} (Step ${step})`, idArgs, { memoryDir: report.memory, attrTree });
+    const merged = mergeStep(root, ref, `integrate: merge ${worker} (Step ${step})`, idArgs, { memoryDir: report.memory, attrTree, additions: { plan } });
     if (merged.status !== "merged") {
       report.steps.push({ step, status: "conflict", paths: merged.paths, reason: merged.reason });
       escalate(escalationEntry(step, `Merging ${worker} into ${branch} stopped: ${merged.reason}.`,
@@ -608,7 +679,8 @@ export async function integrate(opts) {
         "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
-    report.steps.push({ step, status: "merged", ...(merged.union ? { union: merged.union } : {}) });
+    report.steps.push({ step, status: "merged", ...(merged.union ? { union: merged.union } : {}), ...(merged.resolved ? { resolved: merged.resolved, paths: merged.paths } : {}) });
+    if (merged.resolved) report.notes.push(`Step ${step}'s additions-only conflicts in ${merged.paths.join(", ")} were union-merged`);
   }
 
   let text = planAt(root, "HEAD", plan);
