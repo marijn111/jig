@@ -39,6 +39,7 @@ export const DEFAULTS = {
   "report.prTitlePrefix": "Changed:",
   "verify.tsc": ["tsconfig.json"],
   "ci.awsEnvironment": null,
+  "ci.autoDispatch": null,
   "design.capture": null,
 };
 
@@ -57,7 +58,7 @@ const singleLine = v => typeof v === "string" && v.trim() !== "" && v === v.trim
 /**
  * Every adapter the core calls: `{ key, type, what, nullable?, optional? }` (an optional one may be absent). `type` picks the check: `command`, `file`, `dir`
  * (must exist), `path` (a safe relative path that need not exist yet), `outputDir`, `branch`, `flowBranches`,
- * `region`, `environment`, `version`, `text`, `integer`, `regexList`, `tsconfigs`, `packages`, `ere`, `shards`, `profile`, `board`, `sandboxGuard`,
+ * `region`, `environment`, `version`, `text`, `integer`, `flag`, `regexList`, `tsconfigs`, `packages`, `ere`, `shards`, `profile`, `board`, `sandboxGuard`,
  * `secretNames`, `overlaysDir`, `crossReview`.
  */
 export const ADAPTERS = [
@@ -72,6 +73,7 @@ export const ADAPTERS = [
   { key: "ci.driver", type: "file", what: "the headless orchestrator a graph worker runs" },
   { key: "ci.driverLib", type: "dir", what: "the `lib/` directory beside ci.driver that it sources, pinned with it" },
   { key: "ci.docsOnly", type: "ere", what: "a POSIX ERE that every changed path of a docs-only pull request matches; dod-checks then skips the type check, the tests and the build (`^$` for never)" },
+  { key: "ci.autoDispatch", type: "flag", what: "whether a merged pull request that only adds one plan starts the graph on that plan; `false`, null or absent leaves every dispatch to a person", nullable: true, optional: true },
   { key: "plan.dir", type: "dir", what: "where plans live" },
   { key: "plan.maxSteps", type: "integer", what: "the most steps plan-lint accepts in one plan" },
   { key: "memory.dir", type: "dir", what: "where agents keep the project's durable notes (one file per domain, indexed in CLAUDE.md); the commands name it" },
@@ -568,6 +570,9 @@ function checkValue(a, value, ctx) {
       break;
     case "integer":
       if (!Number.isInteger(value) || value < 1) out.push("must be a positive integer");
+      break;
+    case "flag":
+      if (typeof value !== "boolean") out.push("must be `true` or `false`");
       break;
     case "regexList":
       if (!Array.isArray(value) || !value.every(p => typeof p === "string" && p)) out.push("must be an array of non-empty regular expressions");
