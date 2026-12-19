@@ -33,6 +33,7 @@
     "jig-dod-run": "bin/dod-run.mjs",
     "jig-dod-stop-gate": "bin/dod-stop-gate.mjs",
     "jig-eval-run": "bin/eval-run.mjs",
+    "jig-failure-class": "bin/failure-class.mjs",
     "jig-fragments": "bin/fragments.mjs",
     "jig-graph": "bin/graph.mjs",
     "jig-guardrail": "bin/guardrail.mjs",
