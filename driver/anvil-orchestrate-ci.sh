@@ -92,6 +92,8 @@
 #   ANVIL_JOB_DEADLINE_EPOCH When the job is killed, in epoch seconds (default: the driver's start + 340 minutes).
 #   ANVIL_LIMIT_NOW_EPOCH    The clock a usage-limit wait is judged by, in epoch seconds (tests; default: now).
 #   ANVIL_LIMIT_SLEEP_S      Seconds a usage-limit wait sleeps instead of until the reset (tests).
+#   JIG_WAVE_ATTEMPT         The wave's attempt, how many times the graph re-dispatched it (optional; the
+#                            metrics row's wave_attempt, null without it).
 #
 # Requires on the runner: claude, jq, git, node (all present on ubuntu-latest
 # after `npm i -g @anthropic-ai/claude-code`). Static verification only — no
@@ -200,7 +202,7 @@ flush_metrics() {  # $1 = outcome; never fails
   jq -cn --argjson s "$sessions" --arg plan "${PLAN_REL:-}" --arg kind "${what%%:*}" --arg step "${what#*:}" \
     --arg outcome "$1" --argjson rounds "${GRADE_ROUNDS:-0}" --arg started "${METRICS_STARTED:-}" \
     --arg fclass "${FAILURE_CLASS:-}" --arg freason "${FAILURE_REASON:-}" \
-    --argjson waits "${LIMIT_WAITS:-0}" --argjson waited "${LIMIT_WAIT_S:-0}" \
+    --argjson waits "${LIMIT_WAITS:-0}" --argjson waited "${LIMIT_WAIT_S:-0}" --argjson attempt "${WAVE_ATTEMPT:-null}" \
     --arg ended "$(date -u +%FT%TZ)" --argjson wall "$(( $(date +%s) - ${METRICS_T0:-$(date +%s)} ))" '
     def total(f): [ $s[] | f | numbers ] | add // 0;
     { schema: 1, plan: $plan, kind: $kind, step: (if $step == "" then null else ($step | tonumber) end),
@@ -210,7 +212,7 @@ flush_metrics() {  # $1 = outcome; never fails
       grade_rounds: $rounds, transient_retries: ([ $s[] | select(.kind == "retry") ] | length),
       failure_class: (if $fclass == "" then null else $fclass end),
       failure_reason: (if $freason == "" then null else $freason[0:200] end),
-      limit_waits: $waits, limit_wait_s: $waited,
+      limit_waits: $waits, limit_wait_s: $waited, wave_attempt: $attempt,
       modelUsage: (reduce ($s[] | (.modelUsage // {}) | objects | to_entries[]) as $m ({};
         .[$m.key] = (reduce ($m.value | objects | to_entries[]) as $f (.[$m.key] // {};
           .[$f.key] = (if ($f.value | type) != "number" or ((.[$f.key] // 0) | type) != "number" then $f.value
@@ -274,6 +276,11 @@ if [[ -z "$DEADLINE_EPOCH" ]]; then
   DEADLINE_EPOCH=$(( $(limit_now) + 340 * 60 ))
 elif [[ ! "$DEADLINE_EPOCH" =~ ^[1-9][0-9]{0,11}$ ]]; then
   die "ANVIL_JOB_DEADLINE_EPOCH must be epoch seconds (got: $DEADLINE_EPOCH)"
+fi
+WAVE_ATTEMPT=null
+if [[ -n "${JIG_WAVE_ATTEMPT:-}" ]]; then
+  [[ "$JIG_WAVE_ATTEMPT" =~ ^0*([0-9]{1,9})$ ]] || die "JIG_WAVE_ATTEMPT must be a non-negative integer (got: $JIG_WAVE_ATTEMPT)"
+  WAVE_ATTEMPT=$(( 10#${BASH_REMATCH[1]} ))
 fi
 
 VERSIONS="$WORK_DIR/jig/versions.json"

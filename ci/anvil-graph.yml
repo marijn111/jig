@@ -167,6 +167,7 @@ jobs:
       start_ref: ${{ needs.plan.outputs.start_ref }}
       prepared: graph-prepared-${{ inputs.wave }}
       jig_sha: ${{ needs.plan.outputs.jig_sha }}
+      wave_attempt: ${{ inputs.attempt }}
     secrets: inherit
 
   cloud:
