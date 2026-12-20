@@ -1,6 +1,6 @@
 {
   "name": "jig",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DoD-driven agentic engineering core: planning and implementation commands, reviewer agents, generic skills, hooks, DoD tooling and CI workflow templates.",
   "author": {
     "name": "marijn111",
