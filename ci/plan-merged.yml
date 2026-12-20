@@ -52,7 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           pin="$RUNNER_TEMP/pin"
-          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | "\(.status)\t\(.filename)"' > "$RUNNER_TEMP/changed.tsv" \
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | [.status, .filename] | @tsv' > "$RUNNER_TEMP/changed.tsv" \
             || { echo "::error::the pull request's changed files could not be listed, so nothing is dispatched"; exit 1; }
           code=0
           plan="$(node "$pin/jig/bin/plan-from-pr.mjs" --root "$pin" --config "$pin/jig.config.json" --changed-files "$RUNNER_TEMP/changed.tsv" --format=path)" || code=$?
