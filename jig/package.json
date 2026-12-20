@@ -1,15 +1,32 @@
 {
   "name": "jig",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DoD-driven agentic engineering core: planning and implementation commands, reviewer agents, generic skills, hooks, DoD tooling and CI workflow templates.",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "vitest run --config vitest.config.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "sync:jig": "node jig/bin/sync-jig.mjs",
+    "sync:jig:check": "node jig/bin/sync-jig.mjs --check && node jig/bin/vendor.mjs check",
+    "dod": "node jig/bin/dod-run.mjs",
+    "jig:validate": "node jig/bin/validate-shim.mjs jig --project .",
+    "jig:update": "node bin/vendor.mjs update"
   },
+  "vendorExclude": [
+    "jig",
+    "jig.lock.json",
+    "jig.config.json",
+    ".jig",
+    ".claude",
+    ".github",
+    ".anvil-runs",
+    "docs",
+    "scripts"
+  ],
   "bin": {
     "jig-config-check": "bin/config-check.mjs",
+    "jig-conflict-class": "bin/conflict-class.mjs",
     "jig-cross-review": "bin/cross-review.mjs",
     "jig-decide": "bin/decide.mjs",
     "jig-design-round": "bin/design-round.mjs",
@@ -17,6 +34,7 @@
     "jig-dod-run": "bin/dod-run.mjs",
     "jig-dod-stop-gate": "bin/dod-stop-gate.mjs",
     "jig-eval-run": "bin/eval-run.mjs",
+    "jig-failure-class": "bin/failure-class.mjs",
     "jig-fragments": "bin/fragments.mjs",
     "jig-graph": "bin/graph.mjs",
     "jig-guardrail": "bin/guardrail.mjs",
@@ -34,6 +52,7 @@
     "jig-survey-check": "bin/survey-check.mjs",
     "jig-sync": "bin/sync-jig.mjs",
     "jig-tsc-diff": "bin/tsc-diff.mjs",
+    "jig-usage-limit": "bin/usage-limit.mjs",
     "jig-validate-shim": "bin/validate-shim.mjs",
     "jig-vendor": "bin/vendor.mjs"
   },

@@ -6,6 +6,8 @@
 #
 #   step_prompt N               start Step N (runs /anvil-headless)
 #   continue_step_prompt N      resume Step N after a transient interruption (`--resume`)
+#   limit_resume_prompt N       resume Step N after the orchestrator waited out a usage limit (`--resume`)
+#   limit_again_prompt P        resend P, a resume's prompt a usage limit cut off, after a one-line note
 #   grade_round_prompt N P      resume Step N once after its DONE failed the orchestrator's check; P lists why
 #
 # The contract every step prompt carries, which jig/commands/anvil-headless.md defers to:
@@ -92,6 +94,28 @@ Re-orient before doing anything: run \`git status\` and \`git log --oneline -5\`
 
 EOF
   _step_contract "$n"
+}
+
+limit_resume_prompt() {  # $1 = step number
+  local n="$1" dir
+  dir="$(step_fragment_dir "$PLAN_REL" "$n")"
+  cat <<EOF
+Resume Step $n of the phased plan in $PLAN_REL. Your previous session stopped at a usage limit; the orchestrator waited for the limit to reset and resumed this session. The limit is NOT a decision to stop and NOT a blocker.
+
+Re-orient before doing anything: run \`git status\` and \`git log --oneline -5\`, read the "### Step $n" section of $PLAN_REL, and list $dir/, to see how far the session got before the limit. Then finish the headless protocol from there — do NOT redo work that is already committed or already correct; complete what remains (implementation, static verification, adversarial review, fragments, commit).
+
+EOF
+  _step_contract "$n"
+}
+
+LIMIT_NOTE="A usage limit interrupted your last turn; the orchestrator waited for its reset. Carry on with this request:"
+
+limit_again_prompt() {  # $1 = the prompt the limited resume sent; prints it again, after the limit note once
+  if [[ "$1" == "$LIMIT_NOTE"* ]]; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n\n%s\n' "$LIMIT_NOTE" "$1"
+  fi
 }
 
 grade_round_prompt() {  # $1 = step number, $2 = the orchestrator's findings, one per line

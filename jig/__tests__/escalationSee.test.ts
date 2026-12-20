@@ -18,6 +18,7 @@ const MANIFEST = "docs/reviews/design-rounds/look/manifest.json";
 const BLOB = `https://github.com/o/r/blob/anvil/look/${NOTE}`;
 const HEAD = "- **(Step 1)** Which design direction should the build follow? · options: A — Quiet; B — Dense · default: B · consequence: the later steps wait";
 const ask = (see: string | null) => `${HEAD}${see === null ? "" : ` · see: ${see}`} · status: open`;
+const asked = (see: string | null) => ask(see).replace(`${HEAD} · `, `${HEAD} · kind: question · `);
 
 const fixturePlan = (escalations: string[] = []) => `# Implementation Plan: Pick a look
 
@@ -110,7 +111,7 @@ describe("escalations: the see: field", () => {
     const root = fixtureRoot({ [PLAN]: fixturePlan(), ...ROUND, ".jig/fragments/look/s1/escalations.md": `${ask(NOTE)}\n` });
     expect(fold(root)).toEqual({ code: 0, err: "" });
     const plan = readFileSync(join(root, PLAN), "utf8");
-    expect(plan).toContain(`## Escalations\n\n${ask(NOTE)}\n`);
+    expect(plan).toContain(`## Escalations\n\n${asked(NOTE)}\n`);
     expect(plan).toContain("### Step 1 — Design ✅ DONE (2026-11-06)");
     expect(parseEscalations(plan)[0].see).toBe(NOTE);
   });
@@ -278,9 +279,9 @@ describe("escalations: see: through integrate.mjs", () => {
     const { work, records } = integrationRepo({ "src/one.txt": "one\n", ...ROUND, ".jig/fragments/look/s1/escalations.md": `${ask(NOTE)}\n` }, "done");
     const report = await integrateStep(work, records, "success");
     expect(report.stamped).toEqual([1]);
-    expect(report.asked).toEqual([ask(NOTE)]);
+    expect(report.asked).toEqual([asked(NOTE)]);
     expect(report.verdict).toBe("ESCALATED");
-    expect(readFileSync(join(work, PLAN), "utf8")).toContain(`## Escalations\n\n${ask(NOTE)}\n`);
+    expect(readFileSync(join(work, PLAN), "utf8")).toContain(`## Escalations\n\n${asked(NOTE)}\n`);
   });
 
   it("refuses to fold a see: path the merged tree does not hold, and leaves the step unstamped", async () => {
@@ -301,6 +302,6 @@ describe("escalations: see: through integrate.mjs", () => {
   it("asks a failed worker's question with see: checked against the worker's ref", async () => {
     const { work, records } = integrationRepo({ ...ROUND, ".jig/fragments/look/s1/escalations.md": `${ask(NOTE)}\n` }, "blocked");
     const report = await integrateStep(work, records, "success");
-    expect(report.escalations).toEqual([`${HEAD.replace("follow?", "follow? (The worker stopped: its record's termination decision is 'blocked'.)")} · see: ${NOTE} · status: open`]);
+    expect(report.escalations).toEqual([`${HEAD.replace("follow?", "follow? (The worker stopped: its record's termination decision is 'blocked'.)")} · kind: question · see: ${NOTE} · status: open`]);
   });
 });

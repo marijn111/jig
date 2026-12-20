@@ -6,7 +6,7 @@
  *     [--date YYYY-MM-DD] [--root <dir>] [--format=json|verdict]
  *
  * An escalation is one entry of the plan's `## Escalations` chapter, in the shape integrate.mjs writes:
- *   - **(Step N)** <question> · options: A — …; B — … · default: A · consequence: … [· see: <repo path>] · status: open
+ *   - **(Step N)** <question> · options: A — …; B — … · default: A · consequence: … [· kind: <kind>] [· see: <repo path>] · status: open
  * (Step 0 is a wave-level entry that names no step; an entry with no `status:` counts as open.) --comment reads the first `/decide <step> <option> [note]`
  * line of an issue comment, and the unquoted lines after it as more of the note, instead of --step/--option/--text.
  *
@@ -31,7 +31,8 @@ const FORMATS = ["json", "verdict"];
 const DECISIONS = FRAGMENT_KINDS.find(k => k.key === "decisions");
 const ENTRY = /^- \*\*\(Step (\d+)\)\*\*\s?(.*)$/;
 const COMMAND = /^[ \t]*\/decide[ \t]+(\d+)[ \t]+([A-Za-z])(?:[ \t]+(.*?))?[ \t]*\r?$/m;
-const FIELDS = ["status", "see", "consequence", "default", "options"];
+const FIELDS = ["status", "see", "kind", "see", "consequence", "default", "options"];
+export const ESCALATION_KINDS = ["infra", "conflict", "dod-red", "question"];
 
 const NOTE_LIMIT = 2000;
 const LINE_BREAK = /\r\n|[\n\r\u0085\u2028\u2029]/;
@@ -59,20 +60,26 @@ export function confirmation({ step, option, note }) {
   return `${head}, with your note: \`\`\` ${text} \`\`\`${clipped ? ` (clipped at ${NOTE_LIMIT.toLocaleString("en-US")} characters)` : ""}.`;
 }
 
-/** `{ question, options: [{ letter, text }], default, consequence, see, status, open }` for the text after `**(Step N)**`. */
+/**
+ * `{ question, options: [{ letter, text }], default, consequence, kind?, see, status, open }` for the text after
+ * `**(Step N)**`. `kind` is present only when it is one of ESCALATION_KINDS; any other value stays in `consequence`.
+ * `see` is peeled again after `kind`, so a `see:` written before `kind:` is still read.
+ */
 export function parseEntryText(rest) {
   const fields = {};
   let s = rest;
   for (const key of FIELDS) {
+    if (fields[key] != null) continue;
     const marker = ` · ${key}: `;
     let i = s.lastIndexOf(marker);
-    if (key === "see" && i !== -1 && / · (?:consequence|default|options): /.test(s.slice(i))) i = -1;
+    if (key === "see" && i !== -1 && / · (?:kind|consequence|default|options): /.test(s.slice(i))) i = -1;
+    if (key === "kind" && i !== -1 && (/ · (?:consequence|default|options): /.test(s.slice(i)) || !ESCALATION_KINDS.includes(s.slice(i + marker.length).trim()))) i = -1;
     fields[key] = i === -1 ? null : s.slice(i + marker.length).trim();
     if (i !== -1) s = s.slice(0, i);
   }
   const options = (fields.options ?? "").split(/;\s+(?=[A-Z] — )/).map(o => /^([A-Z]) — (.+)$/.exec(o.trim())).filter(Boolean).map(m => ({ letter: m[1], text: m[2].trim() }));
   const fallback = /^([A-Z])\b/.exec(fields.default ?? "")?.[1] ?? null;
-  return { question: s.trim(), options, default: fallback, consequence: fields.consequence, see: fields.see, status: fields.status, open: fields.status === null || /^open\b/.test(fields.status) };
+  return { question: s.trim(), options, default: fallback, consequence: fields.consequence, ...(fields.kind === null ? {} : { kind: fields.kind }), see: fields.see, status: fields.status, open: fields.status === null || /^open\b/.test(fields.status) };
 }
 
 /**

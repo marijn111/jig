@@ -769,13 +769,26 @@ export function pinRule(pin, dir, p, ancestor = false) {
 }
 
 /** Whether a segment runs jig's own update (`npm run jig:update`, or `vendor.mjs` / `jig-vendor` with `update`, by any launcher). */
+/** True in jig's own repository, whose root `bin/vendor.mjs` rewrites the pinned copy as `jig/bin/vendor.mjs` does. */
+function hostsItself(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).name === "jig" && fs.existsSync(path.join(root, "bin/vendor.mjs"));
+  } catch {
+    return false;
+  }
+}
+
 export function runsVendorUpdate(words, dir = process.cwd(), root = dir) {
   const w = unwrap(words);
+  const selfHosted = hostsItself(root);
   const manager = w.findIndex(x => /^(?:npm|pnpm|yarn|bun)$/.test(path.basename(x)));
   if (manager !== -1 && w.slice(manager + 1).includes("jig:update")) return true;
   const script = x =>
     /(?:^|\/)jig-vendor$/.test(x) ||
-    (x.endsWith("vendor.mjs") && (/(?:^|\/)jig\/bin\/vendor\.mjs$/.test(path.posix.normalize(x)) || relTo(root, dir, tilde(x)) === "jig/bin/vendor.mjs"));
+    (x.endsWith("vendor.mjs") &&
+      (/(?:^|\/)jig\/bin\/vendor\.mjs$/.test(path.posix.normalize(x)) ||
+        relTo(root, dir, tilde(x)) === "jig/bin/vendor.mjs" ||
+        (selfHosted && (relTo(root, dir, tilde(x)) === "bin/vendor.mjs" || (/[$`]/.test(x) && /(?:^|\/)bin\/vendor\.mjs$/.test(x))))));
   const bin = w.findIndex(script);
   const rest = w.slice(bin + 1).filter((a, k, all) => !a.startsWith("-") && !/^--(?:root|repo)$/.test(all[k - 1] ?? ""));
   return bin !== -1 && rest[0] === "update";

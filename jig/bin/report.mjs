@@ -339,7 +339,7 @@ export function stoppedEntry(stopped, { wave, runUrl }) {
   const where = wave ? `wave ${wave}` : "the run";
   const again = wave ? `dispatch wave ${wave} again` : "dispatch the run again";
   const log = runUrl && URL_SAFE.test(runUrl) ? ` (${runUrl})` : "";
-  return `- **(Step 0)** The graph stopped in ${where} before it recorded why: ${clip(oneLine(stopped), 300)}. · options: A — read the run log${log}, fix what stopped it, then ${again}; B — ${again} as it is · default: A · consequence: nothing runs until ${where} is dispatched again · status: open`;
+  return `- **(Step 0)** The graph stopped in ${where} before it recorded why: ${clip(oneLine(stopped), 300)}. · options: A — read the run log${log}, fix what stopped it, then ${again}; B — ${again} as it is · default: A · consequence: nothing runs until ${where} is dispatched again · kind: infra · status: open`;
 }
 
 function marker({ plan, branch, base, workers, maxParallel }) {
@@ -527,8 +527,11 @@ function metricsSection(metrics) {
   const run = metrics.report.runs[0];
   const out = ["### Harness metrics", "", ...markdownTable([run]), ""];
   const said = ["Minutes are summed over every worker, so parallel jobs add up."];
-  if (/^\d+ runs$/.test(run.run)) said.push(`They cover every wave this run passed along (${run.run}), each wave's Actions run counted once.`);
-  else if (run.run.startsWith("wave ")) said.push(`They cover this Actions run only (${run.run}): earlier waves, and any earlier run of this wave, ran as Actions runs of their own.`);
+  const retried = run.retried?.runs ?? 0;
+  if (/^\d+ runs$/.test(run.run)) {
+    if (retried) said.push(`They cover every wave this run passed along (${run.run}, ${retried} of them ${retried === 1 ? "a wave dispatched again" : "waves dispatched again"} after a worker's runner died), each Actions run counted once.`);
+    else said.push(`They cover every wave this run passed along (${run.run}), each wave's Actions run counted once.`);
+  } else if (run.run.startsWith("wave ")) said.push(`They cover this Actions run only (${run.run}${retried ? ", dispatched again after a worker's runner died" : ""}): earlier waves, and any earlier run of this wave, ran as Actions runs of their own.`);
   if ((run.orchestration_source !== "jobs" && run.minutes.orchestration !== null) || run.feature_lower_bound || (run.cost_usd !== null && !run.cost_complete)) said.push("`≥` marks a lower bound; the notes say why.");
   out.push(said.join(" "));
   for (const note of run.notes.slice(0, 5)) out.push(`- ${plain(clip(oneLine(note), 200))}`);
@@ -576,7 +579,7 @@ export function buildReport(text, opts) {
     dod,
     liveLines: (rows ?? []).filter(r => r.kind === "live").length,
     open: open.length,
-    question: open[0] ? { step: open[0].step, question: plain(open[0].question), options: shownOptions(open[0]).map(o => ({ letter: o.letter, text: plain(o.text) })), default: open[0].default, consequence: plain(open[0].consequence ?? "") } : null,
+    question: open[0] ? { step: open[0].step, question: plain(open[0].question), options: shownOptions(open[0]).map(o => ({ letter: o.letter, text: plain(o.text) })), default: open[0].default, consequence: plain(open[0].consequence ?? ""), kind: open[0].kind ?? null } : null,
     written,
     body,
     text: planText,

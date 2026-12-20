@@ -881,7 +881,7 @@ stamped done: a build already made to the old pick would need its own rework.
    contract's shape, the gallery markers included: `## How to answer` keeps the full issue link
    and the `/decide` reply with the new recommendation.
 3. Update the step's open question in the plan's `## Escalations`, in place: the new option
-   names after `options:` and the new recommendation after `default:`, keeping its `see:`. If
+   names after `options:` and the new recommendation after `default:`, keeping its `kind:` and `see:`. If
    the step's question was already answered, add a new one in the same shape instead.
 4. Run `node jig/bin/design-round.mjs gallery <round dir> --status pending`, then `check` until
    it prints `ROUND_OK`, then the index command, and commit everything, the plan included.

@@ -48,6 +48,11 @@ on:
         description: "The commit of origin/{{config.ci.baseBranch}} the run pins the orchestrator and jig/bin from"
         required: true
         type: string
+      wave_attempt:
+        description: "How many times the graph already re-dispatched this wave after a worker's runner died (0 = its first run); the driver writes it into the step's metrics row"
+        required: false
+        default: "0"
+        type: string
 
 permissions:
   contents: write
@@ -62,6 +67,10 @@ jobs:
     env:
       ANVIL_BASE_BRANCH: ${{ inputs.base }}
     steps:
+      - name: Note the job's deadline
+        id: deadline
+        run: echo "epoch=$(( $(date +%s) + 350 * 60 ))" >> "$GITHUB_OUTPUT"
+
       - name: Checkout the wave's start (every branch)
         uses: actions/checkout@v4
         with:
@@ -167,6 +176,8 @@ jobs:
           BRANCH: ${{ inputs.branch }}
           DRIVER: ${{ steps.driver.outputs.driver }}
           ANVIL_JIG_PIN_SHA: ${{ inputs.jig_sha }}
+          ANVIL_JOB_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
+          JIG_WAVE_ATTEMPT: ${{ inputs.wave_attempt }}
         run: bash "$DRIVER" --no-push --step "$STEP" --branch "$BRANCH" "$PLAN"
 
       - name: Bundle the worker branch
