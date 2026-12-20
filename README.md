@@ -41,7 +41,7 @@ The repository's root is the plugin, and the repository is its own marketplace, 
 that does not run `sync-jig`, add the marketplace at a release and install the plugin there:
 
 ```bash
-claude plugin marketplace add marijn111/jig#v0.2.0
+claude plugin marketplace add marijn111/jig#v0.3.0
 claude plugin install jig@jig --scope project
 ```
 

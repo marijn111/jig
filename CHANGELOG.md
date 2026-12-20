@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-20)
 
 - **A merged plan can start its own graph run.** A new optional adapter, `ci.autoDispatch`, is a flag: config-check
   refuses any value but `true`, `false` and a reasoned `null`. With `true`, `sync-jig` renders a new template,
