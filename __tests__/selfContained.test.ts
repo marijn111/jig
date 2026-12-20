@@ -42,7 +42,7 @@ const NAMED_DIRS = ["scripts", "docs", "amplify", ".verify"];
 const NAMES = /amplify|mirava|ampx/gi;
 
 /** The fallbacks config-check keeps for keys an older config lacks; each one is a config read's default. */
-const DEFAULT_KEYS = ["ci.awsEnvironment", "design.capture", "memory.dir", "plan.dir", "plan.maxSteps", "report.prTitlePrefix", "verify.e2e", "verify.liveEvidence", "verify.tsc"];
+const DEFAULT_KEYS = ["ci.autoDispatch", "ci.awsEnvironment", "design.capture", "memory.dir", "plan.dir", "plan.maxSteps", "report.prTitlePrefix", "verify.e2e", "verify.liveEvidence", "verify.tsc"];
 
 type Root = { name: string; dir: boolean };
 type Hit = { file: string; line: number; text: string; what: string };
@@ -343,7 +343,7 @@ describe("jig/bin, jig/hooks, jig/cloud and jig/driver reach project paths only 
 
 describe("jig/ci templates reach project paths only through {{config.*}} tokens", () => {
   it("covers every template", () => {
-    expect(templateFiles.map(f => f.replace(`${TEMPLATES}/`, "")).sort()).toEqual(["anvil-graph.yml", "anvil-step.yml", "decision-relay.yml", "dod-checks.yml", "jig-eval.yml", "live-gate.yml"]);
+    expect(templateFiles.map(f => f.replace(`${TEMPLATES}/`, "")).sort()).toEqual(["anvil-graph.yml", "anvil-step.yml", "decision-relay.yml", "dod-checks.yml", "jig-eval.yml", "live-gate.yml", "plan-merged.yml"]);
   });
 
   it("uses only config tokens, each naming a key config-check knows", () => {

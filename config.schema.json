@@ -31,7 +31,8 @@
         "installLocked": { "$ref": "#/$defs/command", "description": "The dependency install of the graph's and dod-checks' prepare jobs, which may mint an OIDC token: from the base's lock alone, with no fallback that resolves from the registry. Install scripts still run. The live gate's deploy job installs the pull request's own dependencies with ci.install by design." },
         "driver": { "$ref": "#/$defs/path", "description": "The headless orchestrator a graph worker runs." },
         "driverLib": { "$ref": "#/$defs/path", "description": "The lib/ directory beside ci.driver that it sources; pinned with it." },
-        "docsOnly": { "$ref": "#/$defs/ere", "description": "A POSIX ERE every changed path of a docs-only pull request matches; dod-checks then skips the type check, the tests and the build. `^$` for never." }
+        "docsOnly": { "$ref": "#/$defs/ere", "description": "A POSIX ERE every changed path of a docs-only pull request matches; dod-checks then skips the type check, the tests and the build. `^$` for never." },
+        "autoDispatch": { "type": ["boolean", "null"], "description": "true: a merged pull request that only adds one plan starts the graph on that plan. false, null (with reasons[\"ci.autoDispatch\"]) or absent: every dispatch is a person's, and the template that dispatches does not render." }
       }
     },
     "plan": {
@@ -189,7 +190,7 @@
     },
     "reasons": {
       "type": "object",
-      "description": "Why a nullable adapter (ci.awsRegion, ci.awsEnvironment, report.prTemplate, sync.overlays, board, guard.sandbox, review.cross) is null, keyed by its dotted name.",
+      "description": "Why a nullable adapter (ci.awsRegion, ci.awsEnvironment, ci.autoDispatch, report.prTemplate, sync.overlays, board, guard.sandbox, review.cross) is null, keyed by its dotted name.",
       "additionalProperties": { "type": "string", "minLength": 1 }
     }
   }

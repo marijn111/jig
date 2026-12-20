@@ -26,6 +26,7 @@
   ],
   "bin": {
     "jig-config-check": "bin/config-check.mjs",
+    "jig-conflict-class": "bin/conflict-class.mjs",
     "jig-cross-review": "bin/cross-review.mjs",
     "jig-decide": "bin/decide.mjs",
     "jig-design-round": "bin/design-round.mjs",
@@ -33,6 +34,7 @@
     "jig-dod-run": "bin/dod-run.mjs",
     "jig-dod-stop-gate": "bin/dod-stop-gate.mjs",
     "jig-eval-run": "bin/eval-run.mjs",
+    "jig-failure-class": "bin/failure-class.mjs",
     "jig-fragments": "bin/fragments.mjs",
     "jig-graph": "bin/graph.mjs",
     "jig-guardrail": "bin/guardrail.mjs",
@@ -50,6 +52,7 @@
     "jig-survey-check": "bin/survey-check.mjs",
     "jig-sync": "bin/sync-jig.mjs",
     "jig-tsc-diff": "bin/tsc-diff.mjs",
+    "jig-usage-limit": "bin/usage-limit.mjs",
     "jig-validate-shim": "bin/validate-shim.mjs",
     "jig-vendor": "bin/vendor.mjs"
   },

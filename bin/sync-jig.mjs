@@ -20,7 +20,9 @@
  * config-check's DEFAULTS, for a key an older config lacks), in a markdown body as in its frontmatter, and the lines
  * between `# {{#if config.<path>}}` and `# {{/if}}` render only when it is neither null nor an empty list. A whole line
  * `# {{#secrets config.<path>}}` becomes one `NAME: ${{ secrets.NAME }}` entry per name the list holds, at its indent.
- * GitHub's `${{ … }}` is never touched; a missing key is a render error naming it.
+ * GitHub's `${{ … }}` is never touched; a missing key is a render error naming it. A CI template whose first line is
+ * `# jig:requires <path>` is not rendered while that key is absent, null or `false` (so a copy it rendered before is
+ * removed), and the line itself never renders.
  *
  * Slots: in a command, an agent or a SKILL.md, the lines between `<!-- jig:slot <name> -->` and `<!-- /jig:slot -->`
  * are a generic default. The overlay at the same path under jig.config.json `sync.overlays` (`commands/anvil.md`, …)
@@ -41,7 +43,7 @@ import crypto from "node:crypto";
 import nodeFs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { BLOCK_CLOSE, BLOCK_OPEN, DEFAULTS, RESERVED_SECRET, SECRETS_LINE, SECRET_NAME, overlaysProblem } from "./config-check.mjs";
+import { BLOCK_CLOSE, BLOCK_OPEN, DEFAULTS, REQUIRES_LINE, RESERVED_SECRET, SECRETS_LINE, SECRET_NAME, configValue, overlaysProblem } from "./config-check.mjs";
 
 export const MARKER = "by sync-jig — do not edit";
 export const MANIFEST_PATH = ".jig/sync-manifest.json";
@@ -146,8 +148,28 @@ export function renderMarkdown(text, ctx, source) {
   return `---${eol}${generatedHeader(source)}${eol}${renderTokens(renderBlocks(head, ctx, source, 1), ctx, source)}${renderTokens(text.slice(fm[0].length), ctx, source)}`;
 }
 
+const REQUIRES_MARK = /^[ \t]*#[ \t]*jig:requires\b/;
+
+/** The config key a CI template's first line, `# jig:requires <key>`, names, or null. */
+export function requiredKey(text) {
+  return REQUIRES_LINE.exec(text.split("\n", 1)[0])?.[1] ?? null;
+}
+
+/** True when `text` names a required key whose value in `config` (else DEFAULTS) is absent, null or `false`. */
+function switchedOff(text, config) {
+  const key = requiredKey(text);
+  if (key === null) return false;
+  const value = configValue(config, key);
+  return value === undefined || value === null || value === false;
+}
+
 export function renderWorkflow(text, ctx, source) {
-  return `${generatedHeader(source)}\n${renderTokens(renderBlocks(text, ctx, source), ctx, source)}`;
+  const marked = requiredKey(text) !== null;
+  const lines = text.split("\n");
+  const misplaced = lines.findIndex((line, i) => REQUIRES_MARK.test(line) && !(marked && i === 0));
+  if (misplaced !== -1) throw new Error(`${source}:${misplaced + 1}: a requires marker must be the template's first line, \`# jig:requires <key>\``);
+  const body = marked ? lines.slice(1).join("\n") : text;
+  return `${generatedHeader(source)}\n${renderTokens(renderBlocks(body, ctx, source, marked ? 1 : 0), ctx, source)}`;
 }
 
 export const SLOT_OPEN = /^<!-- jig:slot ([a-z0-9][a-z0-9-]*) -->\r?$/;
@@ -309,7 +331,7 @@ export function plan(root, { fs = nodeFs } = {}) {
     if (typeof outputDir !== "string" || !safeRelative(outputDir) || reserved) {
       errors.push(`${CONFIG_PATH}: ci.outputDir must be a relative directory inside the repository, outside .claude/, .jig/ and jig/`);
     }
-    else for (const abs of templates) add(abs, path.join(outputDir, path.basename(abs)), renderWorkflow);
+    else for (const abs of templates) if (!switchedOff(fs.readFileSync(abs, "utf8"), ctx.config)) add(abs, path.join(outputDir, path.basename(abs)), renderWorkflow);
   }
 
   const seen = new Map();
