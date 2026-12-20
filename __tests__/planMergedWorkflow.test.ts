@@ -177,7 +177,7 @@ describe("the plan-merged scripts", () => {
     return { pin, dispatch, calls, dispatched: calls.filter(c => c.startsWith("workflow run")) };
   }
 
-  const FILES = String.raw`api repos/o/r/pulls/7/files --paginate --jq .[] | "\(.status)\t\(.filename)"`;
+  const FILES = "api repos/o/r/pulls/7/files --paginate --jq .[] | [.status, .filename] | @tsv";
   const REF = (slug: string) => `api --include repos/o/r/git/ref/heads/anvil/${slug}`;
 
   it("dispatches the graph on an added plan whose integration branch does not exist, from the base's code", () => {
@@ -230,6 +230,21 @@ describe("the plan-merged scripts", () => {
       expect(res.dispatch?.status, files).toBe(0);
       expect(res.calls, files).toEqual([FILES]);
       expect(res.dispatch?.stdout, files).toContain("::notice::this pull request does not only add one plan");
+    }
+  });
+
+  it("keeps a file name with a newline or a tab on its one line, so it cannot pass for an added plan", () => {
+    const filter = /--jq '([^']*)' > "\$RUNNER_TEMP\/changed\.tsv"/.exec(step(DISPATCH).run ?? "")?.[1];
+    expect(filter).toBeDefined();
+    const r = repo({});
+    for (const filename of ["docs/plans/old-plan.md\nx", "x\ndocs/plans/old-plan.md", "docs/plans/a.md\tdocs/plans/old-plan.md"]) {
+      const listed = spawnSync("jq", ["-r", filter ?? ""], { input: JSON.stringify([{ status: "added", filename }]), encoding: "utf8" });
+      expect(listed.status, listed.stderr).toBe(0);
+      expect(listed.stdout.split("\n").filter(Boolean), filename).toHaveLength(1);
+      const res = run(r, { files: listed.stdout });
+      expect(res.dispatch?.status, filename).toBe(0);
+      expect(res.dispatched, filename).toEqual([]);
+      expect(res.dispatch?.stdout, filename).toContain("::notice::this pull request does not only add one plan");
     }
   });
 
