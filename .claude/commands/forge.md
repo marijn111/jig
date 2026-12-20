@@ -1085,7 +1085,7 @@ paragraph: the Design step's worker reads it there. `node jig/bin/design-round.m
   pending` and `{index command}`. Last, write this question, on one line with its `<…>` filled
   in and one `<letter> — <name>` per option in the manifest (drop `C` in a two-option round),
   to the step's escalations (never to the plan's `## Escalations`):
-  `- **(Step 1)** Which design direction should the build follow? · options: A — <name>; B — <name>; C — <name> · default: <the note's Recommended letter> · consequence: the later steps wait · see: {round dir}/README.md · status: open`
+  `- **(Step 1)** Which design direction should the build follow? · options: A — <name>; B — <name>; C — <name> · default: <the note's Recommended letter> · consequence: the later steps wait · kind: question · see: {round dir}/README.md · status: open`
 - **Depends on**: none
 - **Acceptance criteria**: the question with `see:` is written, `gallery --status pending` has
   run, and the index is current.

@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -99,6 +99,15 @@ describe("pluginFile", () => {
     }
     const { pluginDir } = planted("__tests__/.github/jig");
     expect(load(join(pluginDir, "__tests__/paths.ts"), dir("elsewhere")).keepsBin).toBe(true);
+  });
+
+  it("leaves out the top-level names package.json lists under vendorExclude, and only at the top", () => {
+    const listed = (JSON.parse(readFileSync(join(JIG, "package.json"), "utf8")) as { vendorExclude?: string[] }).vendorExclude ?? [];
+    expect(listed).toEqual(expect.arrayContaining(["jig", "jig.lock.json", "jig.config.json", ".claude", "docs"]));
+    for (const name of listed) expect(pluginFile(join(JIG, name)), name).toBe(false);
+    expect(pluginFile(join(JIG, "jig/bin/vendor.mjs"))).toBe(false);
+    expect(pluginFile(join(JIG, "skills/docs/SKILL.md"))).toBe(true);
+    expect(pluginFile(join(JIG, "bin/jig.config.json"))).toBe(true);
   });
 });
 

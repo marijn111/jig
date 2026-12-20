@@ -9,7 +9,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["__tests__/**/*.test.ts"],
-    exclude: [...configDefaults.exclude, "__tests__/host/**"],
+    exclude: [...configDefaults.exclude, "__tests__/host/**", "jig/**"],
     globalSetup: ["__tests__/setup/host.ts"],
     maxWorkers: process.env.CI ? 2 : undefined,
     testTimeout: process.env.CI ? 20_000 : undefined,

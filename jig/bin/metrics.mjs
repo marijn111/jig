@@ -18,23 +18,31 @@
  * Per run, in minutes summed over every worker (parallel jobs add up; `elapsed` is first start to last end):
  *   feature        the `initial` session of each step's first attempt less its review, and a cloud step's first
  *                  session (`fired_at` → `resolved_at`). An attempt that stopped before any session is not the first.
+ *                  A `limit-resume` session counts as the session it continues: the initial one's is feature time.
  *   review         in that session, the first review verdict's start to the last verdict's end; `review_rounds`
  *                  counts its runs of consecutive verdicts on one tree. Normal work, not plumbing.
  *   repair         `retry` and `grade` sessions, and every session of a step's later attempts.
  *   orchestration  everything else: per Actions run, its completed jobs' summed durations (skipped jobs left out)
- *                  less its step sessions. Run logs without jobs beside them count only what the logs show
+ *                  less its step sessions and the rows' `limit_wait_s` (at most each row's wall-clock outside its
+ *                  sessions; none for a row without `wall_s`), which is reported as `limit_wait` and is left out of
+ *                  the split. A review span loses the wait when one gap between its verdicts can hold it. Run logs without jobs beside them count only what the logs show
  *                  (rows' wall-clock less their sessions, and the final review); the figure is then a lower bound
  *                  (`orchestration_source: "run logs"`, printed `≥`), with a note saying why.
- *   plumbing       repair + orchestration; `plumbing_share` = plumbing / (feature + review + plumbing). When a step's first
- *                  session left no duration (an interrupted row, an unreadable session, a cloud session that never
- *                  resolved, a worker job with no run logs), the split is unknown: feature is a lower bound and
- *                  orchestration, plumbing and the share are null. A row with no sessions that was not interrupted
- *                  stopped before its first session, so it ran none.
+ *   retried        the job time of each graph worker that left no run logs and died (its job concluded failure,
+ *                  cancelled or timed_out, and its "Upload the step's records" step did not succeed); `retried.attempts` counts the step rows a re-dispatched wave ran (`wave_attempt` > 0),
+ *                  and is null when no row carries a `wave_attempt`.
+ *   plumbing       repair + orchestration + retried; `plumbing_share` = plumbing / (feature + review + plumbing). When a
+ *                  step's first session left no duration (an interrupted row, an unreadable session, a cloud session
+ *                  that never resolved, a worker job that left no run logs and did not die), the split is unknown:
+ *                  feature is a lower bound and orchestration, plumbing and the share are null. A row with no sessions
+ *                  that was not interrupted stopped before its first session, so it ran none.
  *   first pass     a step whose first attempt ended `done` with no grade round (a cloud step's `grade_rounds`: the
  *                  times its status's step gate refused); the rate is over attempted steps.
  *   cost           the rows' `total_cost_usd`; `cost_complete` is false when a cloud session or an unreadable
  *                  session left no figure, or a step was interrupted (its row is written before the stopped
  *                  session's spend is known). A cloud record's `usage` tokens are a separate note, never priced.
+ *                  A session that resumes an earlier session id of its step may report that session's spend again;
+ *                  a note says how many did, and the figure is kept as the rows give it.
  *   human          `### Decision (Step N) — Human:` entries in the plan's decisions chapter, and its open
  *                  escalations.
  * `dod/step-<N>.json` gives a step's last termination decision; `.sessions.json`/`.bounces.json` are skipped.
@@ -42,12 +50,13 @@
  * Review rounds, models and context, per step: every verdict of the step, grouped by the worker session that ran
  * it. A round is clean as the gate reads a tree (no refusal, each UNPARSED verdict rerun); the rounds and
  * blockers after a session's first clean round add up. Prompt sizes come from the newest digest of each session
- * (`step-<N>(.grade)?(.r<K>)?.digest.json`, joined through the step's session ids), never summed across one
+ * (`step-<N>(.grade)?(.r<K>|.l<K>)?.digest.json`, joined through the step's session ids), never summed across one
  * session's digests. `review_share_of_step_wall` and `post_clean_share_of_step_wall` divide the verdict spans by
  * the steps' summed wall-clock. `--format=efficiency` prints those figures as two tables, `—` where a run has none.
  *
  *   json  `{ schema, plan, plans, columns, runs: [...], pooled, kill_criterion }`; pooled sums every run when more than
- *         one is given, leaving runs whose split is unknown out of the time figures (`unmeasured`);
+ *         one is given, leaving runs whose split is unknown out of the time figures (`unmeasured`) but for the
+ *         retried and waited minutes, which every run adds;
  *         kill_criterion pools the first three runs once three are given, and its `over` is null unless all three
  *         were measured.
  *   md    the table header, one row per run, a pooled row when more than one run is given (labelled with how many
@@ -66,7 +75,7 @@ import { slugOf } from "./dod-stop-gate.mjs";
 import { parsePlan } from "./plan-lint.mjs";
 import { VERDICTS } from "./review-artifact.mjs";
 
-export const COLUMNS = ["Run", "Mode", "Steps", "Feature min", "Review min", "Repair min", "Orchestration min", "Plumbing share", "First-pass DoD", "Human decisions", "Cost USD", "Median step USD", "Median step min"];
+export const COLUMNS = ["Run", "Mode", "Steps", "Feature min", "Review min", "Repair min", "Orchestration min", "Plumbing share", "Retried attempts", "First-pass DoD", "Human decisions", "Cost USD", "Median step USD", "Median step min"];
 export const KILL_SHARE = 0.5;
 export const KILL_RUNS = 3;
 export const MAX_DEPTH = 4;
@@ -75,13 +84,16 @@ export const STEP_EFFICIENCY_COLUMNS = ["Run", "Step", "Rounds after clean", "Bl
 const FORMATS = ["json", "md", "efficiency"];
 const REVIEWERS = new Set(["code-review", "design-review", "forge-review"]);
 const STEP_FILE = /^step-(\d+)\.json$/;
-const DIGEST_FILE = /^step-(\d+)(\.grade)?(?:\.r(\d+))?\.digest\.json$/;
+const DIGEST_FILE = /^step-(\d+)(\.grade)?(?:\.[rl](\d+))?\.digest\.json$/;
 const SESSIONS_FILE = /^step-(\d+)\.sessions\.jsonl$/;
 const CLEAN_VERDICTS = new Set(["PASS", "CHANGES_REQUESTED"]);
 const JOBS_FILE = /^jobs(-[A-Za-z0-9._-]+)?\.json$/;
 const HUMAN = /^### Decision \(Step \d+\) — Human:/;
 const GRAPH_JOB = /^step \d+ \/ (worker|push|cloud)$/;
 const WORK_JOB = /^(?:step (\d+) \/ (?:worker|cloud)|loop)$/;
+const DEAD = new Set(["failure", "cancelled", "timed_out"]);
+const UPLOAD_STEP = "Upload the step's records";
+const dead = j => GRAPH_JOB.test(j.name) && DEAD.has(j.conclusion) && !j.uploaded;
 const RUN_URL = /^https:\/\/([A-Za-z0-9.-]+(?::\d+)?)\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/\d+)?\/?$/;
 
 const num = v => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -219,7 +231,7 @@ export function readJobs(data) {
     const start = time(j.startedAt);
     const end = time(j.completedAt);
     if (start === null || end === null || end < start || (j.status !== undefined && j.status !== "completed")) incomplete++;
-    else done.push({ id: j.databaseId ?? null, name: typeof j.name === "string" ? j.name : "", start, end, ms: end - start });
+    else done.push({ id: j.databaseId ?? null, name: typeof j.name === "string" ? j.name : "", conclusion: typeof j.conclusion === "string" ? j.conclusion : null, uploaded: Array.isArray(j.steps) && j.steps.some(x => x?.name === UPLOAD_STEP && x?.conclusion === "success"), start, end, ms: end - start });
   }
   return { done, incomplete };
 }
@@ -283,7 +295,7 @@ export function collectRun({ dir, slug, jobFiles = [], jobData = [] }) {
       if (seen.has(key)) continue;
       seen.add(key);
       if (row.kind === "review") reviews.push({ row, group });
-      else attempts.push({ step: row.step, start: time(row.started_at), row, group });
+      else attempts.push({ step: row.step, start: time(row.started_at), row, group, rec });
     }
     for (const { step, file } of stepFiles(path.join(rec, "cloud"))) {
       const c = readJson(file);
@@ -356,7 +368,7 @@ export function collectRun({ dir, slug, jobFiles = [], jobData = [] }) {
       if (!digests.has(step)) digests.set(step, []);
       digests.get(step).push({
         session: d.session,
-        rank: [m[2] ? 1 : 0, m[3] ? Number(m[3]) : 0, Number.isInteger(d.turn_count) ? d.turn_count : -1],
+        rank: [m[2] ? 1 : 0, Number.isInteger(d.turn_count) ? d.turn_count : -1, m[3] ? Number(m[3]) : 0],
         order: [firstStart.get(step) ?? -Infinity, recIndex, order],
         final_prompt: num(d.final_prompt),
         peak_prompt: num(d.peak_prompt),
@@ -392,19 +404,57 @@ export function crossTotals(records) {
   };
 }
 
-/** One row's sessions as `{ kind, ms, cost }`: its `sessions` list (which may be empty), or, for a row without one, one initial session. */
+/**
+ * One row's sessions as `{ kind, ms, cost, resumed }`: its `sessions` list (which may be empty), or, for a row without
+ * one, one initial session. A `limit-resume` session takes the kind of the session it continues (`resumed: true`).
+ */
 function sessionsOf(row) {
   if (Array.isArray(row.sessions)) {
-    return row.sessions.map(s => (s && typeof s === "object" ? { kind: s.kind, ms: s.unreadable ? null : ms(s.duration_ms), cost: s.unreadable ? null : num(s.total_cost_usd) } : { kind: null, ms: null, cost: null }));
+    let carried = "initial";
+    return row.sessions.map(s => {
+      if (!s || typeof s !== "object") {
+        carried = null;
+        return { kind: null, ms: null, cost: null, resumed: false };
+      }
+      const resumed = s.kind === "limit-resume";
+      carried = resumed ? carried : s.kind;
+      return { kind: carried, ms: s.unreadable ? null : ms(s.duration_ms), cost: s.unreadable ? null : num(s.total_cost_usd), resumed };
+    });
   }
-  return [{ kind: "initial", ms: ms(row.duration_ms), cost: num(row.total_cost_usd) }];
+  return [{ kind: "initial", ms: ms(row.duration_ms), cost: num(row.total_cost_usd), resumed: false }];
 }
 
-/** Review in a session started in [from, to]: first verdict's start to last verdict's end, and its rounds (runs of verdicts on one tree). */
-export function reviewTime(times, from, to) {
+/** How many sessions of a step's rows resume a session id an earlier session of the step reported. */
+function resumedIds(rows) {
+  const seen = new Set();
+  let n = 0;
+  for (const row of rows) {
+    for (const x of Array.isArray(row.sessions) ? row.sessions : []) {
+      const id = x && typeof x === "object" && typeof x.session_id === "string" && x.session_id ? x.session_id : null;
+      if (id === null) continue;
+      if (seen.has(id)) n++;
+      seen.add(id);
+    }
+  }
+  return n;
+}
+
+/**
+ * Review in a session started in [from, to]: first verdict's start to last verdict's end, and its rounds (runs of
+ * verdicts on one tree). `waited` ms of usage-limit wait inside the window come off the span when one gap between
+ * verdicts is long enough to hold the wait.
+ */
+export function reviewTime(times, from, to, waited = 0) {
   const inside = (times ?? []).filter(t => t.start >= from && t.start <= to).sort((a, b) => a.end - b.end);
   if (!inside.length) return { ms: 0, rounds: 0 };
-  return { ms: Math.max(0, Math.min(inside[inside.length - 1].end, to) - Math.min(...inside.map(t => t.start))), rounds: roundsOf(inside).length };
+  let gap = 0;
+  let reach = -Infinity;
+  for (const t of [...inside].sort((a, b) => a.start - b.start)) {
+    if (reach !== -Infinity && t.start > reach) gap = Math.max(gap, t.start - reach);
+    reach = Math.max(reach, t.end);
+  }
+  const span = Math.min(inside[inside.length - 1].end, to) - Math.min(...inside.map(t => t.start));
+  return { ms: Math.max(0, span - (waited > 0 && gap >= waited ? waited : 0)), rounds: roundsOf(inside).length };
 }
 
 /** Verdicts sorted by end, split into rounds: a new round starts where the tree changes. */
@@ -500,7 +550,7 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
   }
   const parts = new Map();
   const part = g => {
-    if (!parts.has(g)) parts.set(g, { inRun: 0, sessions: 0, steps: new Set() });
+    if (!parts.has(g)) parts.set(g, { inRun: 0, sessions: 0, waited: 0, steps: new Set() });
     return parts.get(g);
   };
   let feature = 0;
@@ -513,6 +563,11 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
   let costSeen = false;
   let gradeRounds = 0;
   let retries = 0;
+  let waited = 0;
+  let waits = 0;
+  let resumed = 0;
+  let retriedAttempts = null;
+  const retriedRuns = new Set();
   const cloudTokens = { prompt: 0, output: 0, seen: false };
   const steps = [];
   for (const [step, list] of [...byStep].sort((a, b) => a[0] - b[0])) {
@@ -532,6 +587,7 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
           unmeasured++;
           if (first) featureUnknown = true;
         }
+        let featureMs = null;
         for (const x of sessions) {
           if (x.ms === null) {
             unmeasured++;
@@ -541,15 +597,30 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
           sessionMs += x.ms;
           if (first && x.kind === "initial") {
             s.feature_ms += x.ms;
-            const from = time(a.row.started_at);
-            if (from !== null && window === null) window = { from, to: from + x.ms };
+            featureMs = (featureMs ?? 0) + x.ms;
           } else s.repair_ms += x.ms;
         }
         const wall = ms(a.row.wall_s) === null ? null : a.row.wall_s * 1000;
+        const planned = num(a.row.limit_wait_s);
+        const rowWaited = planned === null || planned <= 0 || wall === null ? 0 : Math.min(planned * 1000, Math.max(0, wall - sessionMs));
+        const from = time(a.row.started_at);
+        if (featureMs !== null && from !== null && window === null) {
+          const resumes = sessions.filter(x => x.resumed);
+          const gap = resumes.length && resumes.every(x => x.kind === "initial") ? rowWaited : 0;
+          window = { from, to: from + featureMs + gap, waited: gap };
+        }
         s.wall_ms += wall ?? sessionMs;
         if (wall === null && (a.row.outcome === "interrupted" || sessions.some(x => x.ms === null))) s.wall_known = false;
         p.inRun += Math.max(wall ?? 0, sessionMs);
         p.sessions += sessionMs;
+        p.waited += rowWaited;
+        waited += rowWaited;
+        waits += Number.isSafeInteger(a.row.limit_waits) && a.row.limit_waits > 0 ? a.row.limit_waits : 0;
+        if (Number.isSafeInteger(a.row.wave_attempt) && a.row.wave_attempt >= 0) retriedAttempts ??= 0;
+        if (Number.isSafeInteger(a.row.wave_attempt) && a.row.wave_attempt > 0) {
+          retriedAttempts++;
+          retriedRuns.add(path.relative(run.dir, a.rec ?? run.dir).split(path.sep)[0]);
+        }
         const rowCost = cut ? null : num(a.row.total_cost_usd) ?? (sessions.every(x => x.cost !== null) ? sum(sessions.map(x => x.cost)) : null);
         if (rowCost === null || sessions.some(x => x.cost === null) || a.row.outcome === "interrupted") s.cost_complete = false;
         if (rowCost !== null) {
@@ -598,10 +669,11 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
         if (fired !== null) ran = true;
       }
     });
+    resumed += resumedIds(list.filter(a => a.row).map(a => a.row));
     if (run.decisions.has(step)) s.outcome = run.decisions.get(step);
     s.windowed = window !== null;
     if (window) {
-      const r = reviewTime(run.reviewTimes?.get(step), window.from, window.to);
+      const r = reviewTime(run.reviewTimes?.get(step), window.from, window.to, window.waited);
       s.review_ms = Math.min(s.feature_ms, r.ms);
       s.review_rounds = r.rounds;
     }
@@ -632,39 +704,53 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
   if (featureUnknown) notes.push("a step's first session left no duration, so the split between feature work and plumbing is unknown");
 
   let orchestration = 0;
+  let deadMs = 0;
+  let deadWorkers = 0;
   let bounded = false;
   const lost = [];
+  const died = (where, jobs, what) => {
+    const ms = sum(jobs.map(j => j.ms));
+    deadMs += ms;
+    deadWorkers += jobs.length;
+    notes.push(`the ${what} in ${where} ended without run logs, so its ${minutes(ms).toFixed(1)} min count as plumbing under Retried attempts`);
+    return ms;
+  };
   for (const key of new Set([...parts.keys(), ...run.groups.keys()])) {
     const p = parts.get(key) ?? null;
     const jobs = key === null ? null : run.groups.get(key) ?? null;
     if (!jobs) {
-      orchestration += Math.max(0, p.inRun - p.sessions);
+      orchestration += Math.max(0, p.inRun - p.sessions - p.waited);
       bounded = true;
       continue;
     }
     const where = path.relative(run.dir, key) || "the run";
     const jobsMs = sum(jobs.map(j => j.ms));
     if (!p) {
-      if (jobs.some(j => WORK_JOB.test(j.name))) {
+      const workers = jobs.filter(j => WORK_JOB.test(j.name));
+      if (workers.some(j => !dead(j))) {
         featureUnknown = true;
         notes.push(`the jobs of ${where} ran step workers but left no run logs, so the split between feature work and plumbing is unknown`);
-      } else orchestration += jobsMs;
+      } else orchestration += jobsMs - (workers.length ? died(where, workers, workers.length === 1 ? "worker job" : "worker jobs") : 0);
       continue;
     }
-    if (jobsMs < p.inRun) {
+    const graph = jobs.some(j => GRAPH_JOB.test(j.name));
+    const ran = new Set(graph ? jobs.map(j => WORK_JOB.exec(j.name)?.[1]).filter(Boolean).map(Number) : []);
+    const orphans = [...ran].filter(n => !p.steps.has(n)).sort((a, b) => a - b);
+    const workersOf = n => jobs.filter(j => WORK_JOB.exec(j.name)?.[1] === String(n));
+    const gone = orphans.filter(n => workersOf(n).every(dead));
+    const unknown = orphans.filter(n => !gone.includes(n));
+    const goneMs = sum(gone.flatMap(workersOf).map(j => j.ms));
+    if (jobsMs - goneMs < p.inRun) {
       bounded = true;
       notes.push(`the jobs of ${where} cover less time than its run logs, so its orchestration counts the run logs instead`);
     }
-    if (jobs.some(j => GRAPH_JOB.test(j.name))) {
-      const ran = new Set(jobs.map(j => WORK_JOB.exec(j.name)?.[1]).filter(Boolean).map(Number));
-      lost.push(...[...p.steps].filter(n => !ran.has(n)));
-      const orphans = [...ran].filter(n => !p.steps.has(n)).sort((a, b) => a - b);
-      if (orphans.length) {
-        featureUnknown = true;
-        notes.push(`the worker job of step${orphans.length === 1 ? "" : "s"} ${orphans.join(", ")} in ${where} left no run logs, so the split between feature work and plumbing is unknown`);
-      }
+    if (graph) lost.push(...[...p.steps].filter(n => !ran.has(n)));
+    if (gone.length) died(where, gone.flatMap(workersOf), `worker job of step${gone.length === 1 ? "" : "s"} ${gone.join(", ")}`);
+    if (unknown.length) {
+      featureUnknown = true;
+      notes.push(`the worker job of step${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")} in ${where} left no run logs, so the split between feature work and plumbing is unknown`);
     }
-    orchestration += Math.max(0, Math.max(jobsMs, p.inRun) - p.sessions);
+    orchestration += Math.max(0, Math.max(jobsMs - goneMs, p.inRun) - p.sessions - p.waited);
   }
   if (lost.length) {
     bounded = true;
@@ -675,11 +761,13 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
 
   if (costSeen && !costKnown) notes.push("the cost is a lower bound: a cloud session, an unreadable session or an interrupted step left no figure");
   if (cloudTokens.seen) notes.push(`the cost does not price the cloud sessions' ${cloudTokens.prompt.toLocaleString("en-US")} prompt and ${cloudTokens.output.toLocaleString("en-US")} output tokens, a lower bound and a token count, not a cost`);
+  if (waited) notes.push(`${minutes(waited).toFixed(1)} min waited for a usage limit to reset are left out of orchestration and the plumbing share`);
+  if (costSeen && resumed) notes.push(`the cost may count spend twice: ${resumed} resumed session${resumed === 1 ? "" : "s"} may report the session's earlier spend, and perhaps its time, as ${resumed === 1 ? "its" : "their"} own`);
   const logged = run.records > 0;
   const known = (logged || run.groups.size > 0) && !featureUnknown;
   if (!logged) notes.push(run.groups.size ? "no run logs found, so only the jobs' time is known" : "no run logs or jobs found");
   const orchestrationMs = known ? orchestration : null;
-  const plumbing = known && logged ? repair + orchestration : null;
+  const plumbing = known && logged ? repair + orchestration + deadMs : null;
   const total = plumbing === null ? null : feature + review + plumbing;
   const allJobs = run.jobs?.done ?? [];
   const starts = [...run.attempts.map(a => a.start), ...run.reviews.map(r => time(r.row.started_at)), ...allJobs.map(j => j.start)].filter(t => t !== null);
@@ -707,10 +795,14 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
       orchestration: minutes(orchestrationMs),
       plumbing: minutes(plumbing),
       total: minutes(total),
+      retried: minutes(deadMs),
+      limit_wait: logged ? minutes(waited) : null,
       elapsed: starts.length && ends.length ? minutes(Math.max(0, Math.max(...ends) - Math.min(...starts))) : null,
     },
-    ms: { feature: logged ? feature : null, review: logged ? review : null, repair: logged ? repair : null, orchestration: orchestrationMs, plumbing, total },
+    ms: { feature: logged ? feature : null, review: logged ? review : null, repair: logged ? repair : null, orchestration: orchestrationMs, plumbing, total, retried: deadMs, limit_wait: logged ? waited : null },
     plumbing_share: total !== null && total > 0 ? plumbing / total : null,
+    retried: { attempts: retriedAttempts, runs: retriedRuns.size, dead_workers: deadWorkers },
+    limit_waits: waits,
     review_share: total !== null && total > 0 ? review / total : null,
     review_share_of_step_wall: timed ? stepWall.review_ms / stepWall.step_ms : null,
     post_clean_share_of_step_wall: timed ? stepWall.post_clean_ms / stepWall.step_ms : null,
@@ -741,11 +833,13 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
 
 /**
  * Several runs' figures added up as one: the pooled plumbing share is the summed plumbing over the summed total.
- * A run whose split is unknown is left out of every time figure and listed under `unmeasured`.
+ * A run whose split is unknown is left out of every time figure but the retried and waited minutes, and listed under
+ * `unmeasured`.
  */
 export function pool(runs, label) {
   const measured = runs.filter(r => r.ms.total !== null);
   const add = k => sum(measured.map(r => r.ms[k]));
+  const every = k => sum(runs.map(r => r.ms[k] ?? 0));
   const total = add("total");
   const attempted = sum(runs.map(r => r.steps.attempted));
   const firstPass = sum(runs.map(r => r.steps.first_pass));
@@ -768,9 +862,11 @@ export function pool(runs, label) {
     unmeasured: runs.filter(r => r.ms.total === null).map(r => r.run),
     steps: { attempted, done: sum(runs.map(r => r.steps.done)), first_pass: firstPass },
     first_pass_rate: attempted ? firstPass / attempted : null,
-    minutes: some ? { feature: minutes(add("feature")), review: minutes(add("review")), repair: minutes(add("repair")), orchestration: minutes(add("orchestration")), plumbing: minutes(add("plumbing")), total: minutes(total), elapsed: null } : { feature: null, review: null, repair: null, orchestration: null, plumbing: null, total: null, elapsed: null },
-    ms: some ? { feature: add("feature"), review: add("review"), repair: add("repair"), orchestration: add("orchestration"), plumbing: add("plumbing"), total } : { feature: null, review: null, repair: null, orchestration: null, plumbing: null, total: null },
+    minutes: { ...(some ? { feature: minutes(add("feature")), review: minutes(add("review")), repair: minutes(add("repair")), orchestration: minutes(add("orchestration")), plumbing: minutes(add("plumbing")), total: minutes(total) } : { feature: null, review: null, repair: null, orchestration: null, plumbing: null, total: null }), retried: minutes(every("retried")), limit_wait: minutes(every("limit_wait")), elapsed: null },
+    ms: { ...(some ? { feature: add("feature"), review: add("review"), repair: add("repair"), orchestration: add("orchestration"), plumbing: add("plumbing"), total } : { feature: null, review: null, repair: null, orchestration: null, plumbing: null, total: null }), retried: every("retried"), limit_wait: every("limit_wait") },
     plumbing_share: total > 0 ? add("plumbing") / total : null,
+    retried: { attempts: runs.some(r => Number.isInteger(r.retried?.attempts)) ? sum(runs.map(r => r.retried?.attempts ?? 0)) : null, runs: sum(runs.map(r => r.retried?.runs ?? 0)), dead_workers: sum(runs.map(r => r.retried?.dead_workers ?? 0)) },
+    limit_waits: sum(runs.map(r => r.limit_waits ?? 0)),
     review_share: total > 0 ? add("review") / total : null,
     review_share_of_step_wall: walls.length ? wall.review_ms / wall.step_ms : null,
     post_clean_share_of_step_wall: walls.length ? wall.post_clean_ms / wall.step_ms : null,
@@ -808,6 +904,7 @@ export function markdownRow(r) {
     fmt(r.minutes.repair),
     r.minutes.orchestration === null ? "—" : `${bound}${fmt(r.minutes.orchestration)}`,
     r.plumbing_share === null ? "—" : `${bound}${pct(r.plumbing_share)}`,
+    retriedCell(r),
     r.first_pass_rate === null ? "—" : `${r.steps.first_pass}/${r.steps.attempted} (${pct(r.first_pass_rate)})`,
     r.human_decisions === null || r.human_decisions === undefined ? "—" : String(r.human_decisions),
     r.cost_usd === null ? "—" : `${r.cost_complete ? "" : "≥ "}$${r.cost_usd.toFixed(2)}`,
@@ -815,6 +912,13 @@ export function markdownRow(r) {
     fmt(r.median_step_min),
   ];
   return `| ${cells.join(" | ")} |`;
+}
+
+/** The Retried attempts cell: the step attempts a retried wave ran, and the minutes of workers that died without run logs. */
+function retriedCell(r) {
+  if (!r.retried) return "—";
+  const lost = r.minutes.retried ? ` (${r.minutes.retried.toFixed(1)} min lost)` : "";
+  return `${r.retried.attempts ?? "—"}${lost}`;
 }
 
 export function markdownTable(rows) {

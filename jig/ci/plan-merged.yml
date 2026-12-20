@@ -1,0 +1,87 @@
+# jig:requires ci.autoDispatch
+name: plan-merged
+
+# Starts the graph on a plan once the pull request that adds it merges. Rendered only with ci.autoDispatch true.
+# A merged pull request from this repository whose one change adds a plan under the plans directory dispatches
+# anvil-graph.yml on that plan, unless anvil/<slug> already exists; an edit to an existing plan, or a pull request
+# that touches anything else, starts nothing. The repository variable JIG_PAUSE, set to any value, stops every
+# dispatch. The plan is named by jig/bin/plan-from-pr.mjs and the config pinned from the pull request's pre-merge
+# base, as dod-checks does, so no code from the pull request runs here and the job installs nothing.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: ["{{config.ci.baseBranch}}"]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write
+
+jobs:
+  dispatch:
+    name: dispatch
+    if: ${{ github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository && vars.JIG_PAUSE == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the pre-merge base
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Pin jig/bin and the config from the base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          pin="$RUNNER_TEMP/pin"
+          mkdir -p "$pin"
+          git cat-file -e "$BASE_SHA:jig.config.json" 2> /dev/null || { echo "::error::the base carries no jig.config.json, so nothing is dispatched"; exit 1; }
+          git cat-file -e "$BASE_SHA:jig/bin/plan-from-pr.mjs" 2> /dev/null || { echo "::error::the base carries no jig/bin/plan-from-pr.mjs, so nothing is dispatched"; exit 1; }
+          git show "$BASE_SHA:jig.config.json" > "$pin/jig.config.json"
+          git archive "$BASE_SHA" jig/bin | tar -x -C "$pin"
+
+      - name: Dispatch the graph for an added plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          pin="$RUNNER_TEMP/pin"
+          gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | [.status, .filename] | @tsv' > "$RUNNER_TEMP/changed.tsv" \
+            || { echo "::error::the pull request's changed files could not be listed, so nothing is dispatched"; exit 1; }
+          code=0
+          plan="$(node "$pin/jig/bin/plan-from-pr.mjs" --root "$pin" --config "$pin/jig.config.json" --changed-files "$RUNNER_TEMP/changed.tsv" --format=path)" || code=$?
+          case "$code" in
+            0) ;;
+            3) echo "::notice::this pull request does not only add one plan, so nothing is dispatched"; exit 0 ;;
+            *) echo "::error::plan-from-pr exited $code, so nothing is dispatched"; exit 1 ;;
+          esac
+          slug="$(basename "$plan" .md)"
+          branch="anvil/$slug"
+          git check-ref-format --branch "$branch" > /dev/null 2>&1 || { echo "::error::$plan gives the integration branch '$branch', which is not a valid branch name, so nothing is dispatched"; exit 1; }
+          rc=0
+          gh api --include "repos/$REPO/git/ref/heads/$branch" > "$RUNNER_TEMP/ref.txt" 2> "$RUNNER_TEMP/ref.err" || rc=$?
+          status="$(sed -n '1s/^HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' "$RUNNER_TEMP/ref.txt")"
+          found=""
+          if [[ "$status" == 200 && "$rc" == 0 ]]; then
+            # A ref that does not exist can answer 200 with the array of refs it prefixes.
+            found="$(tr -d '\r' < "$RUNNER_TEMP/ref.txt" | awk 'body; /^$/ { body = 1 }' \
+              | jq -r --arg want "refs/heads/$branch" 'if type == "object" then (if .ref == $want then "exists" else "other" end) elif type == "array" then (if any(.[]; type == "object" and .ref == $want) then "exists" else "absent" end) else "other" end' 2> /dev/null || true)"
+          fi
+          case "$status:$found" in
+            200:exists)
+              echo "::notice::$branch already exists, so $plan was started already and nothing is dispatched"
+              exit 0 ;;
+            404: | 200:absent) ;;
+            *)
+              echo "::error::reading $branch answered '${status:-no status}' (gh exit $rc${found:+, a body that is not $branch}), so nothing is dispatched"
+              cat "$RUNNER_TEMP/ref.err" >&2
+              exit 1 ;;
+          esac
+          gh workflow run anvil-graph.yml --repo "$REPO" --ref "$BASE_REF" -f plan="$plan" -f base="$BASE_REF"
+          echo "::notice::dispatched anvil-graph.yml on $plan from $BASE_REF"

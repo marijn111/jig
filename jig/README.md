@@ -21,7 +21,7 @@ project that runs it keeps a pinned copy at `jig/` and changes jig there, never 
 | `agents/` | `code-review`, `design-review`, `forge-review` and `verifier`; each ends on a fenced `json` verdict |
 | `skills/` | generic engineering skills the commands load |
 | `hooks/hooks.json` | the headless gates (below); they act only under `JIG_HEADLESS=1` |
-| `bin/` | the tooling, Node built-ins only: `plan-lint`, `dod-run`, `graph`, `integrate`, `fragments`, `report`, `decide`, `metrics`, `step-gate`, `cross-review`, `dispatch-cloud`, `session-digest`, `memory-union`, `tsc-diff`, `plan-from-pr`, `config-check`, `sync-jig`, `validate-shim`, `preflight`, `live-contract`, `design-round`, `survey-check`, `vendor` and the hook scripts |
+| `bin/` | the tooling, Node built-ins only: `plan-lint`, `dod-run`, `graph`, `integrate`, `fragments`, `report`, `decide`, `metrics`, `step-gate`, `cross-review`, `dispatch-cloud`, `session-digest`, `memory-union`, `tsc-diff`, `plan-from-pr`, `usage-limit`, `failure-class`, `conflict-class`, `config-check`, `sync-jig`, `validate-shim`, `preflight`, `live-contract`, `design-round`, `survey-check`, `vendor` and the hook scripts |
 | `live/kit.sh` | the live contract's helpers for a project's `verify.live` script (below) |
 | `driver/` | `anvil-orchestrate-ci.sh`, the bash driver a graph worker runs for one step (`ci.driver`), and `lib/anvilPrompts.sh`, the prompts it gives each session (`ci.driverLib`) |
 | `ci/` | GitHub Actions templates, rendered into the project by `sync-jig` |
@@ -41,7 +41,7 @@ The repository's root is the plugin, and the repository is its own marketplace, 
 that does not run `sync-jig`, add the marketplace at a release and install the plugin there:
 
 ```bash
-claude plugin marketplace add marijn111/jig#v0.2.0
+claude plugin marketplace add marijn111/jig#v0.3.0
 claude plugin install jig@jig --scope project
 ```
 
@@ -182,7 +182,8 @@ already on 3000 nor a second server Playwright would start can answer for the bu
 1. **Plan.** `/forge` writes the plan and `plan-lint` refuses one that cannot be graded.
 2. **Dispatch.** `anvil-graph.yml` computes waves from `Depends on` (`bin/graph.mjs`) and runs one wave per
    Actions run: `plan`, `prepare`, one `anvil-step.yml` worker per step (or a `cloud` job that fires the
-   routine), `integrate`, `grade`, `publish`, `report`. `publish` dispatches the next wave.
+   routine), `integrate`, `grade`, `publish`, `report`. `publish` dispatches the next wave. A project that sets
+   `ci.autoDispatch: true` can have a merged plan start this step itself ([Dispatch on merge](#dispatch-on-merge)).
 3. **Workers.** Each step runs `ci.driver` in single-step mode on `anvil/<slug>-s<N>` with `JIG_HEADLESS=1`.
    The driver exports `NODE_OPTIONS=--max-old-space-size=4096` unless `NODE_OPTIONS` already sets a heap size, so
    the session and the step-gate run a type check that outgrew Node's default heap. The Stop hook (`dod-stop-gate`) keeps the session from ending while the step's static DoD lines are red; the
@@ -193,7 +194,8 @@ already on 3000 nor a second server Playwright would start can answer for the bu
    `.anvil-runs/`. A worker writes
    residuals, decisions and escalations to `.jig/fragments/<slug>/s<N>/`. After the session `step-gate`, pinned
    from the run's base commit, grades the step again and requires a reviewer verdict that traces to a subagent
-   transcript. When `review.cross` is set, a step whose worker passed also gets an advisory second opinion
+   transcript. A session that stops at a usage limit is waited out or stops the step `limited` ([Usage
+   limits](#usage-limits)). When `review.cross` is set, a step whose worker passed also gets an advisory second opinion
    (`bin/cross-review.mjs`) from models outside the family that built and reviewed it: they read the step's
    diff and the reviewers' findings and list only what those missed. It runs in `anvil-step.yml`'s
    `cross-review` job, the only job that holds its key, with `jig/bin` and `review.cross` from the run's pinned
@@ -202,8 +204,10 @@ already on 3000 nor a second server Playwright would start can answer for the bu
 4. **Integrate.** `bin/integrate.mjs` merges each succeeded worker into `anvil/<slug>` with merge drivers from the
    merge base (`git --attr-source`, so git 2.43 or later), refuses a merge that changed a shared plan chapter or a
    `.gitattributes`, folds the fragments, stamps the step `✅ DONE`, and turns a conflict into an
-   escalation, except in reviewer memory and the memory directory, which it unions (below). `grade` re-runs the
-   merged tree's DoD lines.
+   escalation, except in reviewer memory and the memory directory, which it unions (below), and a worker merge
+   whose conflicts only add lines on both sides ([The additions union](#the-additions-union)). It classes each step
+   that did not finish with `bin/failure-class.mjs` and, when only a runner died, answers `RETRY`
+   ([A retried wave](#a-retried-wave)). `grade` re-runs the merged tree's DoD lines.
 5. **Verifier nodes.** `dod-checks.yml` grades a pull request's static DoD with `tsc-diff`, `verify.static` (in
    parallel shards, `verify.unitShards`), `verify.build`, `sync-jig --check` and the plugin validation, and skips
    the type check, the tests and the build when every changed path matches `ci.docsOnly`; `live-gate.yml` deploys through `verify.live`
@@ -211,6 +215,28 @@ already on 3000 nor a second server Playwright would start can answer for the bu
 6. **Report.** `bin/report.mjs` writes the PR body (DoD table, verdicts, decisions, attended checklist, the
    metrics row) or a blocked report with one closed question on the plan's tracking issue. A reply of
    `/decide <step> <option> [note]` records the answer (`decision-relay.yml`) and dispatches the wave again.
+
+**An escalation line.** Each open question in a plan's `## Escalations` chapter, whether a worker wrote it or
+integrate did, is one line:
+
+```markdown
+- **(Step <N>)** <question> · options: A — <recommended>; B — <alternative> · default: A · consequence: <what stays stopped> · kind: infra · see: <repo-relative file> · status: open
+```
+
+`kind:` and `see:` are optional, in that order, between `consequence:` and `status:`. `kind:` is one of four:
+- `infra`: a step that stopped at a usage limit, or did not finish with no record or fragment to say why (its
+  runner died, it timed out, it was cancelled); a worker branch that cannot be read; a cloud worker whose head
+  does not match; fragments that cannot be folded; a wave left ungraded; and the report's "the graph stopped"
+  question;
+- `conflict`: a conflict merging the base branch or a worker, and a worker merge refused or undone for its
+  `.gitattributes` or plan-chapter edits;
+- `dod-red`: a red or invalid DoD line on the merged tree;
+- `question`: a worker's own question, which integrate always writes as `question` whatever kind the worker gave
+  it, and a step whose worker blocked.
+
+Any other value is not a kind: the parser (`bin/decide.mjs`) leaves it, as text, in `consequence`. integrate sets
+a kind on every escalation it writes, the report's JSON `question` carries it, and `/decide` keeps it when it
+closes the entry.
 
 **The memory union.** Every step appends to `memory.dir`, so the driver's pre-step merge of the base, the worker
 job's earlier-attempt merge, the cloud worker's merges and integrate's merges resolve a conflict there as the union of both sides, as they do for
@@ -223,7 +249,8 @@ trusted ones (the driver and the earlier-attempt step run the pinned CLI; the cl
 project that passes config-check has the union on. A value that is not a normalized relative path, or that covers `.git`, `.github`, `.jig`,
 `jig`, `.claude` itself or `.claude/{agents,commands,rules,skills}` (config-check's `MEMORY_DIR_REFUSED`,
 case-insensitive), is refused with a warning, and config-check reports it too. The bin exits 0 when it printed or
-had nothing to print, 2 when the ref cannot be read and 1 on a usage error. Any other conflict still escalates.
+had nothing to print, 2 when the ref cannot be read and 1 on a usage error. Any other conflict escalates, unless it
+is a worker merge's conflict that only adds lines ([The additions union](#the-additions-union)).
 
 **What a run records for tuning.** Each verdict file carries `model`: the newest `message.model` in the
 reviewer's transcript other than `<synthetic>`, or `null`. After every session the driver writes
@@ -242,6 +269,111 @@ step wall-clock; the project's metrics contract defines them. `bin/graph.mjs <pl
 `shape:` line (steps, waves, single-step waves and the longest chain), which `/forge` records before review.
 Neither new bin is in the driver's `PIN_REQUIRES`: a pin from before them unions reviewer memory only, with a log
 line, and writes no digest.
+
+**Retries and waits in the metrics.** The graph passes its `attempt` to `anvil-step.yml` as `wave_attempt`, and the
+worker gives the driver `JIG_WAVE_ATTEMPT` and `ANVIL_JOB_DEADLINE_EPOCH`. Each row of `metrics.jsonl` carries
+`wave_attempt` (null outside the graph), `limit_waits` and `limit_wait_s`. `bin/metrics.mjs` adds a "Retried
+attempts" column beside "Plumbing share": the step rows a re-dispatched wave ran (`—` when no row carries
+`wave_attempt`), then ` (<min> min lost)`, the job time of each graph worker that left no run logs, concluded
+`failure`, `cancelled` or `timed_out`, and whose "Upload the step's records" step did not succeed. Those minutes
+count as plumbing. A usage-limit wait (`limit_wait_s`, at most the row's wall-clock outside its sessions) is left out
+of orchestration and the plumbing share and reported on its own as `minutes.limit_wait`. A `limit-resume` session
+counts as the session it continues, and a note says that a resumed session's cost may repeat its earlier spend,
+since the CLI reports a resumed session's total. The report's run-count sentence says how many of the runs were a
+wave dispatched again. A cloud worker writes a `cloud/step-<N>.json` record, not a metrics row, so its step carries
+no `wave_attempt`.
+
+### Usage limits
+
+The driver reads each session's result. When its `api_error` is `usage_limit_reached` (or its text says "You've hit
+your … limit"), the pinned `bin/usage-limit.mjs` reads the reset from the message's tail, `resets <h>[:<mm>]<am|pm>
+(UTC)`; a date, a weekday, another zone or any other shape reads as no reset. The driver waits in the job, until
+two minutes past the reset, and then resumes the same session (a `limit-resume` session, which uses none of the
+step's retries; a session that never got an answer runs its prompt again) when all of these hold:
+
+- the reset is known and at most three hours away;
+- the step has waited fewer than two times;
+- the reset, plus the two minutes and a 30-minute margin, falls before the job's deadline: `ANVIL_JOB_DEADLINE_EPOCH`,
+  which `anvil-step.yml` sets to the worker job's start plus its 350-minute timeout, or the driver's own start plus
+  340 minutes without it.
+
+Otherwise the step ends `limited`. Its record, `.anvil-runs/<slug>/dod/step-<N>.json`, holds only
+`{"termination": {"decision": "limited", "reset_at": <ISO time or null>, "limit": "session" | "weekly" | "unknown",
+"at": <ISO time>}}`, the branch is kept as on any hard failure, and the driver exits 1. integrate escalates the
+step with that reset time and `kind: infra`, its option A being to dispatch the wave again after the reset. A
+`limited` step is never retried: a retry at once would meet the same limit. Each metrics row records the step's
+`limit_waits` and `limit_wait_s` (the planned sleep: the wait plus two minutes, each time).
+
+### A retried wave
+
+integrate classes each step that did not finish with `bin/failure-class.mjs`, in this order: `limited` (its
+record says so), `real` (its record's decision is `blocked`, or its worker left an escalation fragment), `infra`
+(its worker job concluded `failure` with no record, no fragment and no `anvil-step-<N>` artifact, and one of its job
+log's last 40 lines is the runner's `##[error]The runner has received a shutdown signal.`) and `unknown`
+(anything else: a timeout, a cancel, a log that cannot be read, a death that logs no shutdown line). The
+integrate job keeps the last 200 lines of the log of each worker job that concluded `failure`; a log it cannot read
+classes `unknown`, so a missing log never causes a retry.
+
+With `--retry`, when every step that did not finish is `infra` and nothing else in the wave escalated or asked,
+integrate drops those escalations, merges, folds and stamps what finished, grades and asks nothing, and answers
+`RETRY` (exit 3, with the steps in its JSON's `retry`). The graph passes `--retry` only while its `attempt` input
+(the times this wave was already dispatched again, `0` by default) is below 2, only when the workers' records were
+downloaded, and only to a pinned `integrate.mjs` that has the flag. On `RETRY` the grade job, publish's escalation,
+grade dispatch and next-wave dispatch, and "Stop on an escalation" are skipped; publish pushes what merged to
+`anvil/<slug>`, dispatches `anvil-graph.yml` again for the same `wave` with `attempt` plus one and its own run id
+appended to `prior_runs` (its log names the retried steps), and only then sets its `retry` output, which keeps
+design capture, the report and the last-wave grade from running in that run. A third death, a death beside any
+other escalation, a `limited`, `real` or `unknown` step, and a re-dispatch or publish that fails all escalate as
+before; the last two leave `retry` empty, so the report asks a "the graph stopped" question. The next-wave dispatch
+and a `/decide` resume pass no `attempt`, so every new or resumed wave starts its retry budget at 0. "Re-run all
+jobs" on a run whose publish already dispatched the wave again queues a duplicate attempt behind it: cancel it.
+
+### The additions union
+
+When a worker merge conflicts, integrate unions the conflict instead of escalating it when every conflicted path
+qualifies:
+
+- it has a base (an add/add conflict does not), all three sides share one regular file mode, and every side is
+  UTF-8 text with no NUL byte;
+- the attributes of the base branch's tip (the tree integrate takes merge attributes from) and of `HEAD` leave it
+  text-merged (`binary`, `-merge` and any merge
+  driver escalate);
+- it is not protected by the guardrail, not under `.git`, `.github`, `.jig`, `jig` or
+  `.claude/{agents,commands,rules,skills}`, not generated, not the plan, not `*.json` and not a lockfile
+  (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `go.sum`, `bun.lockb` or any `*.lock`, `yarn.lock`
+  among them);
+- `bin/conflict-class.mjs` classes it `ADDITIONS`: in `git merge-file --diff3` output every conflict block has an
+  empty base section, and no line with a letter or digit appears on both sides.
+
+integrate writes the union built from those classified blocks, each block's ours lines and then its theirs lines.
+It never unions the base merge. A unioned step reads `resolved: "additions"` and `paths` in integrate's JSON, the
+merge commit's body names the paths, and integrate's JSON `notes` say `Step <N>'s additions-only conflicts in
+<paths> were union-merged`. The pull request's body does not flag a union: the merge commit is where a reviewer
+finds it. The grade then runs on the merged tree as after any merge, and it is the only guard on what the
+union cannot judge: two additions to an ordering-sensitive list, or two workers that add the same key with
+different values (`retry: 3` and `retry: 5` in a YAML or INI file), which the union keeps as a duplicate key.
+
+### Dispatch on merge
+
+A project that sets `ci.autoDispatch: true` gets `<ci.outputDir>/plan-merged.yml`. When a pull request from the
+repository itself (not a fork) merges into `ci.baseBranch` and its one change adds a plan directly under `plan.dir` (`<slug>.md`), the
+workflow dispatches `anvil-graph.yml` on that plan from the base branch, with the default `wave`, `workers` and
+`max_parallel`. It names the plan with `plan-from-pr --changed-files`, from `jig/bin` and `jig.config.json` pinned
+from the pull request's pre-merge base, as `dod-checks` does, so no code from the pull request runs; its token holds
+`contents: read`, `pull-requests: read` and `actions: write`. An edit to an existing plan, or a pull request that
+changes anything else, starts nothing: dispatch those by hand, as before.
+
+- The repository variable `JIG_PAUSE`, set to any value (`false` included), stops every dispatch on merge until it
+  is deleted. It does not pause a graph run already under way: its next-wave dispatch, a retried wave and a
+  `/decide` resume ignore it.
+- A run that skips, because the pull request is not one added plan or `anvil/<slug>` already exists, ends green
+  with a notice.
+- A fault ends red and dispatches nothing: a base whose `plan-from-pr` has no `--changed-files` (one older than
+  this release) or that carries no `jig.config.json`, a config error, a plan name that is not a valid branch
+  name once prefixed with `anvil/`, a changed-files list that cannot be read, a read of `anvil/<slug>` that
+  answers neither 404 nor that branch, and a dispatch that fails.
+- Re-running a green plan-merged run before wave 1 publishes `anvil/<slug>` dispatches again; the graph's
+  concurrency group queues the duplicate, so cancel it.
 
 ## Design
 
@@ -360,7 +492,9 @@ Everything below is created in the adopting repository. Run each command from it
 2. **Write `jig.config.json`** at the root, against `jig/config.schema.json`:
    - `ci`: `outputDir` (start with a staging directory such as `scripts/ci`), `baseBranch`, `prBranches`,
      `awsRegion`, `awsEnvironment`, `nodeVersion`, `install`, `installLocked` (the install of the jobs that may mint
-     an OIDC token: from the lock alone, no registry fallback), `driver`, `driverLib`, `docsOnly`;
+     an OIDC token: from the lock alone, no registry fallback), `driver`, `driverLib`, `docsOnly`, and optionally
+     `autoDispatch` (`true` to start the graph when a plan-only pull request merges: [Dispatch on
+     merge](#dispatch-on-merge));
    - `plan`: `dir`, `maxSteps`; `memory.dir` (where agents keep the project's durable notes, one file per domain);
    - `verify`: `prepare`, `prepareArtifact`, `tsc`, `tscIgnore`, `static`, `unitShards`, `build`, `buildEnv`, `lockPeers`,
      `live`, `liveProfile`, `liveTrigger`, `e2e` (the end-to-end spec directory), `liveEvidence`, `secrets`
@@ -381,11 +515,18 @@ Everything below is created in the adopting repository. Run each command from it
      (`*.openrouter.ai`) picks providers that collect nothing and keep nothing (`zdr`, the default), that collect
      nothing (`no-training`), or any (`provider-default`). Other endpoints get no routing preference.
 
-   Only `ci.awsRegion`, `ci.awsEnvironment`, `report.prTemplate`, `sync.overlays`, `board`, `guard.sandbox` and `review.cross` may be
-   `null`, each with a
-   `reasons.<key>` entry. A `null` `ci.awsRegion` drops the templates' AWS role steps: they sit between
+   Only `ci.awsRegion`, `ci.awsEnvironment`, `ci.autoDispatch`, `report.prTemplate`, `sync.overlays`, `board`,
+   `guard.sandbox`, `review.cross` and `design.capture` may be `null`, each with a `reasons.<key>` entry.
+   `ci.autoDispatch`, `ci.awsEnvironment` and `design.capture` may also be left out. `ci.autoDispatch` is a flag:
+   config-check refuses any value but `true`, `false` and a reasoned `null`. `sync-jig` itself renders
+   `plan-merged.yml` for any value but absent, `null` or `false` (the string `"false"` renders it), so keep it a
+   JSON boolean and let config-check judge it. A `null` `ci.awsRegion` drops the templates' AWS role steps: they sit between
    `# {{#if config.ci.awsRegion}}` and `# {{/if}}`, which `sync-jig` renders only when the key is neither null nor
-   an empty list. config-check refuses a null key that a template renders outside such a block. A whole line
+   an empty list. config-check refuses a null key that a template renders outside such a block. A CI template
+   whose first line is `# jig:requires <key>` renders only while that key is set to something other than `null` or
+   `false`: absent, `null` or `false` skips it, and a sync removes the copy it rendered before. The line itself never
+   renders, a marker on any other line is a render error, and config-check refuses a marker whose key is not one
+   of its adapters. A whole line
    `# {{#secrets config.verify.secrets}}` becomes one `NAME: ${{ secrets.NAME }}` env entry per listed name. A rendered adapter the project has no use for
    still needs a command that exists (a no-op script), `verify.prepare` included: one that writes a one-line
    placeholder to `verify.prepareArtifact` is enough.
@@ -434,7 +575,8 @@ Everything below is created in the adopting repository. Run each command from it
      header;
    - `.claude/settings.json`: jig's four hooks, merged in beside any hooks the project already has;
    - `<ci.outputDir>/anvil-graph.yml`, `anvil-step.yml`, `dod-checks.yml`, `live-gate.yml`,
-     `decision-relay.yml`, `jig-eval.yml`: the CI templates with every `{{config.*}}` token rendered;
+     `decision-relay.yml`, `jig-eval.yml`, and `plan-merged.yml` only with `ci.autoDispatch: true`: the CI templates
+     with every `{{config.*}}` token rendered;
    - `.jig/sync-manifest.json`: what sync generated, so a later sync can remove what it no longer renders.
 
    Commit them. `npm run sync:jig:check` (also a `dod-checks` step) reports drift; never edit the copies.
@@ -483,7 +625,9 @@ Everything below is created in the adopting repository. Run each command from it
    `jig:pr-blocked` itself). The `jig-eval` label runs the plugin evals on the labelled branch's code with that
    token, so it is a spend gate, not a security boundary (`evals/README.md`). Turn on Actions → General → "Allow GitHub
    Actions to create and approve pull requests" so the `report` job can open the PR; until then it falls back
-   to an issue comment.
+   to an issue comment. With `ci.autoDispatch: true`, the repository variable `JIG_PAUSE` (Settings → Secrets and
+   variables → Actions → Variables), set to any value, `false` included, stops every dispatch on merge until you
+   delete it.
 9. **Cloud workers (optional).** At `claude.ai/code/routines`, create a routine whose prompt is
    `jig/routines/anvil-worker.md`, verbatim, on a cloud environment whose setup script is `jig/cloud/setup.sh`,
    with the environment variables `JIG_HEADLESS=1`, `BASH_DEFAULT_TIMEOUT_MS=1800000` and
@@ -496,12 +640,17 @@ Everything below is created in the adopting repository. Run each command from it
 ## Pinned copy
 
 A project's `jig/` is one commit of `marijn111/jig`, recorded in `jig.lock.json` at the repository root: `repo`,
-`ref`, `commit` and `tree`, the hash of the commit's root tree. `jig/bin/vendor.mjs` (`jig-vendor`) keeps the two
+`ref`, `commit` and `tree`, the hash of the tree the copy holds. `jig/bin/vendor.mjs` (`jig-vendor`) keeps the two
 together.
 
 - **Update.** `npm run jig:update -- <ref>` (the first time, with `--repo <url>`; after that the lock's `repo`)
-  fetches the ref and replaces `jig/` in the index and on disk with that commit's root tree, so the copy's tree hash
-  is the commit's byte for byte. It writes the lock, stages the copy and the lock, and, when `jig.config.json`
+  fetches the ref and replaces `jig/` in the index and on disk with that commit's shipped tree: its root tree less the
+  top-level names its `package.json` lists under `vendorExclude`, and always `jig`, `jig.lock.json` and
+  `jig.config.json`, so a copy never holds another copy, lock or config. The lock's `tree` is that shipped tree. A
+  `vendorExclude` that names a core path (`bin`, `hooks`, `commands` and the rest of the plugin), or that would leave
+  the copy without `bin/vendor.mjs`, `bin/sync-jig.mjs`, `bin/guardrail.mjs` or `hooks/hooks.json`, refuses the update
+  before anything changes. A copy at 0.2.x cannot filter: update past it once with the new
+  release's own `vendor.mjs` (clone the release at its tag, then `node <clone>/bin/vendor.mjs update <tag> --root .`). It writes the lock, stages the copy and the lock, and, when `jig.config.json`
   exists, re-renders the project with the new copy's `sync-jig`. It never commits: commit the copy, the lock and the
   re-rendered files together. It refuses to start while `jig/` or `jig.lock.json` has uncommitted changes, or while
   ignored files sit where the new copy would write, and `--root` (the working directory by default) must be the top
@@ -509,12 +658,22 @@ together.
 - **Check.** `node jig/bin/vendor.mjs check`, which `npm run sync:jig:check` runs after the sync check, reads the
   lock at `--root` (the working directory by default, so run it from the top of the work tree) and prints its verdict
   as the last line: `VENDOR_NONE` without a lock (exit 0), `VENDOR_OK` when `HEAD:jig` is the lock's `tree` and
-  neither `jig/` nor the lock has uncommitted changes (exit 0), `VENDOR_DRIFT` otherwise (exit 1, with what to do on
+  neither `jig/` nor the lock has uncommitted changes and the copy holds none of the names its own `package.json`
+  excludes, nor `jig`, `jig.lock.json` or `jig.config.json` (exit 0), `VENDOR_DRIFT` otherwise (exit 1, with what to do on
   stderr), and `VENDOR_ERROR` when it cannot read the lock or the repository (exit 2). It needs no network. Between an
   update and its commit it prints `VENDOR_DRIFT`.
 - **The guardrail.** While the lock exists, the `vendor-write` rule denies a headless worker any write to the lock,
   to `jig` or under `jig/`, and running the update. A change to jig is made in `marijn111/jig`, released, and then
   pulled in by a person with `jig:update`.
+- **jig on jig.** jig's own repository pins its last release the same way: `jig/` is that release, and the work
+  happens at the root. A worker edits `bin/` while the graph that judges it runs the pinned `jig/bin`, and the
+  `vendor-write` rule denies the worker any write to the copy and the lock. From the release after 0.2.0 the rule also
+  denies running the root `bin/vendor.mjs update` there; until jig pins that release, its sessions run the 0.2.0 rule.
+  `vendorExclude` keeps that adoption (`jig/`, the lock, the config, `.jig/`, `.claude/`, `.github/`, `docs/` and
+  `scripts/`) out of every adopter's copy, so jig can never ship a file under those names. After a release, jig runs
+  `npm run jig:update -- <tag>` on itself; in this repository that script runs the root `bin/vendor.mjs`, never older
+  than the release it pulls. Two checks here read the pinned copy, not the plugin under change: `dod-checks`'
+  `validate-shim jig --project .` and the `jig-eval` label's evals. The root plugin is validated by the unit tests.
 - **When.** Update only while no graph run is active: a run's waves pin `jig/bin` from the base branch, and a copy
   that changes under them mixes two versions of jig in one run.
 
