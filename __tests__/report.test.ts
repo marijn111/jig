@@ -270,13 +270,14 @@ describe("report.mjs --trusted-ref", () => {
     expect(run(["--trusted-ref", "-x"], 2).errs.join("\n")).toContain("is not a plain ref");
   });
 
-  it("is passed the base by both report runs of the graph's report job", () => {
+  it("is passed the base by every report run of the graph: the report job's two and publish's overrule check", () => {
     const template = readFileSync(join(JIG, "ci/anvil-graph.yml"), "utf8");
     const lines = template.split("\n");
     const calls = lines.filter(l => /^\s*node "\$RUNNER_TEMP\/pin\/jig\/bin\/report\.mjs"/.test(l));
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(calls[0]).toContain('--trusted-ref "refs/remotes/origin/$BASE"');
-    expect(calls[1]).toContain('"${args[@]}"');
+    expect(calls[1]).toContain('--trusted-ref "refs/remotes/origin/$BASE"');
+    expect(calls[2]).toContain('"${args[@]}"');
     expect(lines.find(l => /^\s*args=\(--plan /.test(l))).toContain('--trusted-ref "refs/remotes/origin/$BASE"');
   });
 });

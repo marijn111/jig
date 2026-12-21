@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type Value, evaluate, runs } from "./helpers/gateEval";
 import { loadWorkflow } from "./paths";
 
 /**
@@ -24,97 +25,8 @@ const step = (job: string, name: string) => {
   return found;
 };
 
-type Value = string | number | boolean | null;
-
-const truthy = (v: Value) => !(v === "" || v === 0 || v === false || v === null || Number.isNaN(v));
-
-/** Evaluates the subset of GitHub Actions expressions the graph's gates use, reading paths from `ctx`. */
-function evaluate(expression: string, ctx: Record<string, Value>, status: Record<string, boolean> = {}): Value {
-  const src = expression.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1");
-  const tokens = src.match(/'(?:[^']|'')*'|[A-Za-z_][\w.-]*|\d+(?:\.\d+)?|==|!=|<=|>=|&&|\|\||[!<>(),]|\S/g) ?? [];
-  let i = 0;
-  const peek = () => tokens[i];
-  const take = (want?: string) => {
-    const t = tokens[i++];
-    if (want !== undefined && t !== want) throw new Error(`expected ${want}, got ${t} in ${src}`);
-    return t;
-  };
-  const num = (v: Value) => (v === null ? 0 : typeof v === "boolean" ? Number(v) : typeof v === "number" ? v : v.trim() === "" ? 0 : Number(v));
-  const equal = (a: Value, b: Value) => (typeof a === "string" && typeof b === "string" ? a.toLowerCase() === b.toLowerCase() : typeof a === typeof b ? a === b : num(a) === num(b));
-  const call = (fn: string, args: Value[]): Value => {
-    if (fn === "fromJSON") return JSON.parse(String(args[0])) as Value;
-    if (fn in status) return status[fn];
-    throw new Error(`unknown function ${fn}()`);
-  };
-  const primary = (): Value => {
-    const t = take();
-    if (t === "(") {
-      const v = or();
-      take(")");
-      return v;
-    }
-    if (t === "!") return !truthy(primary());
-    if (t.startsWith("'")) return t.slice(1, -1).replace(/''/g, "'");
-    if (/^\d/.test(t)) return Number(t);
-    if (t === "true" || t === "false") return t === "true";
-    if (t === "null") return null;
-    if (peek() === "(") {
-      take("(");
-      const args: Value[] = [];
-      while (peek() !== ")") {
-        args.push(or());
-        if (peek() === ",") take(",");
-      }
-      take(")");
-      return call(t, args);
-    }
-    if (!(t in ctx)) throw new Error(`the test context has no ${t} (in ${src})`);
-    return ctx[t];
-  };
-  const comparison = (): Value => {
-    const left = primary();
-    const op = peek();
-    if (!["==", "!=", "<", "<=", ">", ">="].includes(op ?? "")) return left;
-    take();
-    const right = primary();
-    if (op === "==") return equal(left, right);
-    if (op === "!=") return !equal(left, right);
-    const [a, b] = [num(left), num(right)];
-    return op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : a >= b;
-  };
-  const and = (): Value => {
-    let v = comparison();
-    while (peek() === "&&") {
-      take();
-      const r = comparison();
-      v = truthy(v) ? r : v;
-    }
-    return v;
-  };
-  const or = (): Value => {
-    let v = and();
-    while (peek() === "||") {
-      take();
-      const r = and();
-      v = truthy(v) ? v : r;
-    }
-    return v;
-  };
-  const v = or();
-  if (i !== tokens.length) throw new Error(`unparsed ${tokens.slice(i).join(" ")} in ${src}`);
-  return v;
-}
-
-/** Whether a gate runs: a job or step `if:` with no status function is implicitly `success() && (…)`, as in Actions. */
-function runs(expression: string | undefined, ctx: Record<string, Value>, { succeeded = true } = {}) {
-  const status = { cancelled: false, always: true, success: succeeded, failure: !succeeded };
-  const expr = expression === undefined ? "true" : expression.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1");
-  const implicit = /\b(?:success|failure|always|cancelled)\(\)/.test(expr) ? expr : `success() && (${expr})`;
-  return truthy(evaluate(implicit, ctx, status));
-}
-
 /** The contexts a wave's gates read, for integrate answering `verdict` at wave `wave` of 3. */
-function context({ verdict, wave = 1, graded = "", retry = "", publish = "success" }: { verdict: string; wave?: number; graded?: string; retry?: string; publish?: string }) {
+function context({ verdict, wave = 1, graded = "", retry = "", publish = "success", overruled = "" }: { verdict: string; wave?: number; graded?: string; retry?: string; publish?: string; overruled?: string }) {
   return {
     "inputs.wave": String(wave),
     "inputs.attempt": "0",
@@ -126,6 +38,7 @@ function context({ verdict, wave = 1, graded = "", retry = "", publish = "succes
     "needs.integrate.outputs.verdict": verdict,
     "needs.grade.result": verdict === "RETRY" ? "skipped" : "success",
     "steps.publish.outputs.graded": graded,
+    "steps.overrule.outputs.overruled": overruled,
     "needs.publish.result": publish,
     "needs.publish.outputs.retry": retry,
     "needs.design-capture.result": "skipped",
@@ -214,6 +127,20 @@ describe("anvil-graph on a retried wave", () => {
     expect(ran(context({ verdict: "ESCALATED", wave: 1, graded: "escalated", publish: "failure" }))).toEqual({ ...ON_RETRY, "grade": true, "publish: Download the grade": true, "publish: Escalate what the grade found": true, "publish: Dispatch this wave again (a worker's runner died)": false, "publish: Grade the integrated branch (dod-checks)": true, "publish: Stop on an escalation": true, "publish: Mark the wave retried (after its dispatch succeeded)": false, "design-capture": true, "report": true });
   });
 
+  it("dispatches nothing once publish read jig-overruled, and still marks an overruled retry retried", () => {
+    const ran = (ctx: Record<string, Value>) => Object.fromEntries(gates().map(({ gate, expression }) => [gate, runs(expression, ctx)]));
+    const retry = ran(context({ verdict: "RETRY", wave: 2, retry: "true", overruled: "true" }));
+    expect(retry).toEqual({ ...ON_RETRY, "publish: Dispatch this wave again (a worker's runner died)": false });
+    expect(retry["publish: Mark the wave retried (after its dispatch succeeded)"]).toBe(true);
+    const next = ran(context({ verdict: "INTEGRATED", wave: 1, graded: "clean", overruled: "true" }));
+    expect(next).toEqual({ ...ON_RETRY, "grade": true, "publish: Download the grade": true, "publish: Escalate what the grade found": true, "publish: Dispatch this wave again (a worker's runner died)": false, "publish: Grade the integrated branch (dod-checks)": true, "publish: Mark the wave retried (after its dispatch succeeded)": false });
+    expect(next["publish: Dispatch the next wave"]).toBe(false);
+    for (const overruled of ["", "false"]) {
+      expect(runs(step("publish", "Dispatch this wave again (a worker's runner died)").if, context({ verdict: "RETRY", overruled })), overruled).toBe(true);
+      expect(runs(step("publish", "Dispatch the next wave").if, context({ verdict: "INTEGRATED", graded: "clean", overruled })), overruled).toBe(true);
+    }
+  });
+
   it("reports a retry whose publish failed before its retry output, so the run never ends silently", () => {
     const ctx = context({ verdict: "RETRY", wave: 1, retry: "", publish: "failure" });
     expect(runs(wf.jobs.report.if, ctx)).toBe(true);
@@ -265,7 +192,7 @@ describe("anvil-graph on a retried wave", () => {
     const names = steps("publish").map(s => s.name ?? "");
     const dispatch = step("publish", "Dispatch this wave again (a worker's runner died)");
     expect(names.indexOf("Push the integration branch")).toBeLessThan(names.indexOf(dispatch.name ?? ""));
-    expect(dispatch.if).toBe("${{ needs.integrate.outputs.verdict == 'RETRY' }}");
+    expect(dispatch.if).toBe("${{ needs.integrate.outputs.verdict == 'RETRY' && steps.overrule.outputs.overruled != 'true' }}");
     expect(dispatch.env).toEqual({ GH_TOKEN: "${{ github.token }}", PLAN: "${{ inputs.plan }}", BASE: "${{ inputs.base }}", WAVE: "${{ inputs.wave }}", WORKERS: "${{ inputs.workers }}", MAX_PARALLEL: "${{ inputs.max_parallel }}", PRIOR_RUNS: "${{ inputs.prior_runs }}", ATTEMPT: "${{ inputs.attempt }}" });
     const { res, args } = redispatch({ ATTEMPT: "0" });
     expect(res.status, res.stderr).toBe(0);
@@ -310,7 +237,7 @@ describe("anvil-graph on a retried wave", () => {
     expect(wf.jobs.grade.if).toBe("${{ !cancelled() && needs.integrate.result == 'success' && needs.integrate.outputs.verdict != 'RETRY' }}");
     expect(step("publish", "Grade the integrated branch (dod-checks)").if).toBe("${{ (fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) || needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean') && needs.integrate.outputs.verdict != 'RETRY' }}");
     expect(step("publish", "Stop on an escalation").if).toBe("${{ (needs.integrate.outputs.verdict != 'INTEGRATED' || steps.publish.outputs.graded != 'clean') && needs.integrate.outputs.verdict != 'RETRY' }}");
-    expect(step("publish", "Dispatch the next wave").if).toBe("${{ needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) }}");
+    expect(step("publish", "Dispatch the next wave").if).toBe("${{ needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) && steps.overrule.outputs.overruled != 'true' }}");
     for (const gate of [wf.jobs["design-capture"].if, wf.jobs.report.if, step("report", "Grade the integrated branch when the pull request's grading was not dispatched").if]) {
       expect(gate).toMatch(/ && needs\.publish\.outputs\.retry != 'true' \}\}$/);
     }
