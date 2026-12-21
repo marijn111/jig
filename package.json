@@ -25,6 +25,7 @@
     "scripts"
   ],
   "bin": {
+    "jig-card": "bin/card.mjs",
     "jig-config-check": "bin/config-check.mjs",
     "jig-conflict-class": "bin/conflict-class.mjs",
     "jig-cross-review": "bin/cross-review.mjs",
