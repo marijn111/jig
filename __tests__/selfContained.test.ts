@@ -382,12 +382,12 @@ const STACK_WORDS = new RegExp(
 const STACK_ALLOWED: { file: string; word: RegExp; why: string }[] = [
   { file: inPlugin("skills/code-quality/SKILL.md"), word: /^stripe$/i, why: "a textbook payment-gateway example of the strategy and dependency-inversion patterns" },
 ];
-const promptFiles = ["commands", "agents", "skills"].map(inPlugin).flatMap(walk);
-const rendered = (f: string) => /^(?:commands|agents)\/[^/]+\.md$|^skills\/[^/]+\/SKILL\.md$/.test(PLUGIN ? f.slice(PLUGIN.length + 1) : f);
+const promptFiles = ["commands", "agents", "roles", "skills"].map(inPlugin).flatMap(walk);
+const rendered = (f: string) => /^(?:commands|agents|roles)\/[^/]+\.md$|^skills\/[^/]+\/SKILL\.md$/.test(PLUGIN ? f.slice(PLUGIN.length + 1) : f);
 
-describe("jig's commands, agents and skills leave the project's stack to its overlays", () => {
-  it("covers every command, agent and skill file, and catches each kind of stack word", () => {
-    for (const kind of ["commands", "agents", "skills"]) expect(promptFiles.some(f => f.startsWith(inPlugin(`${kind}/`))), kind).toBe(true);
+describe("jig's commands, agents, roles and skills leave the project's stack to its overlays", () => {
+  it("covers every command, agent, role and skill file, and catches each kind of stack word", () => {
+    for (const kind of ["commands", "agents", "roles", "skills"]) expect(promptFiles.some(f => f.startsWith(inPlugin(`${kind}/`))), kind).toBe(true);
     const planted = ["the PostHog event", "a ClickHouse join", "Next.js routes", "`--field-id PVTSSF_x1`", "project PVT_kw1", "git fetch origin/dev", "on Supabase", ...boardValues().slice(0, 3)];
     for (const line of planted) expect(line.match(STACK_WORDS), line).not.toBeNull();
   });
@@ -411,7 +411,7 @@ describe("jig's commands, agents and skills leave the project's stack to its ove
     expect(STACK_ALLOWED.filter(a => !used.has(a)).map(a => `${a.file} ${a.word}`)).toEqual([]);
   });
 
-  it("renders every command, agent and SKILL.md with no overlay, and leaves no slot marker in a file sync copies as is", () => {
+  it("renders every command, agent, role and SKILL.md with no overlay, and leaves no slot marker in a file sync copies as is", () => {
     for (const f of promptFiles.filter(rendered)) expect(() => renderSlots(readFileSync(join(CHECKOUT, f), "utf8"), f), f).not.toThrow();
     for (const f of promptFiles.filter(p => !rendered(p))) expect(readFileSync(join(CHECKOUT, f), "utf8"), f).not.toContain("jig:slot");
   });
