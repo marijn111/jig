@@ -14,12 +14,14 @@
  * The first open entry for the step gains `status: decided <X> by <login> (<date>)`, and the plan's `## Autonomous Decisions …`
  * chapter gains a `### Decision (Step N) — Human: <note or option>` entry, with any note on one `- **Note**:` line (its lines
  * joined by " / "). Refuses an option the entry does not offer (an entry with no options offers none), and a step with no
- * open entry. Prints `{ verdict, step, option, wave, remaining, next, confirmation }`: `wave` is the wave to dispatch again
+ * open entry. Prints `{ verdict, step, option, wave, remaining, next, confirmation, overruled }`: `wave` is the wave to dispatch again
  * (the first with an unstamped step), `remaining` the open entries left, `next` the first of them, `confirmation` one
  * line that names the answer and quotes the recorded note in a code span, where no mention, link or reference renders.
  *
  * Each entry has a selector, `sel`: `<first 8 hex of sha1(question)>-<n>`, `n` its 1-based ordinal among the step's
- * entries with that question. A note whose first word is `card:<sel>` answers that entry of the step. With no open
+ * entries with that question. A note whose first word is `card:<sel>` answers that entry of the step, and a card named
+ * in the rest of the note is refused; a note that does not open with one is refused when the comment names a card
+ * anywhere, look-alike characters folded. With no open
  * entry on the step, a human's answer overrules the step's one agent-closed entry (`status: decided <X> by
  * agent:<role> (<date>)`): the entry is reopened and closed again, the decision gains an `- **Overrules**:` line, the
  * report gains `overruled: true` and `overrules`, and with --log the card's record `<dir>/<cardId>.json` is marked
@@ -51,7 +53,10 @@ const ROLE = /^[a-z][a-z-]*$/;
 const AGENT_STATUS = /^decided ([A-Z]) by agent:([a-z][a-z-]*) \(\d{4}-\d{2}-\d{2}\)$/;
 const SELECTOR = /^[`'"*([<]*card(?![0-9a-z])\s*[:\uff1a]?[`'"*)\]>,.;:-]*\s*/i;
 const CARD_MENTION = /\bcard\s*[:\uff1a]/i;
-const SEL_SHAPED = /(?:(?<![0-9a-z])|(?<=card))[0-9a-f]{8}-\d+(?![0-9a-z])/i;
+const SEL_SHAPED = /(?:(?<![0-9a-z])|(?<=card))[0-9a-f]{8}-\p{Nd}+(?![0-9a-z])/iu;
+const LOOKALIKE_SEL = /(?<![\p{L}\p{N}])(?=[\p{L}\p{N}]{0,7}[^\x00-\x7f])(?=[\p{L}\p{N}]{0,7}[0-9a-fA-F])(?:[0-9a-fA-F]|[^\x00-\x7f]){8}-\p{Nd}+(?![\p{L}\p{N}])/u;
+const DASHES = /[\p{Pd}\u02d7\u2043\u2212\u2796\u30fc\ufe63\uff0d]/gu;
+const NEAR_SELECTOR = 2;
 const REASONING_LIMIT = 1000;
 const OBJECTION_LIMIT = 500;
 
@@ -181,6 +186,31 @@ const refusal = message => Object.assign(new Error(message), { refused: true });
 const modelText = (s, limit) => clip(inert(oneLine(s)), limit).trimEnd();
 const selectors = entries => entries.map(e => `card:${e.sel}`).join(", ");
 const shownCard = sel => (/^[0-9a-z-]{1,40}$/i.test(sel) ? `card:${sel}` : "the card: selector given");
+/** Text as the selector checks read it: full-width forms folded by NFKC, invisible (default-ignorable) characters dropped, dashes made `-`. */
+const folded = s => String(s ?? "").normalize("NFKC").replace(/[\p{Cf}\p{DI}]/gu, "").replace(DASHES, "-");
+/** The fewest edits that turn `pattern` into some run of `text` (Sellers' approximate substring match). */
+function editsToRun(pattern, text) {
+  let row = Array.from({ length: pattern.length + 1 }, (_, j) => j);
+  let best = row[pattern.length];
+  for (const c of text) {
+    const next = [0];
+    for (let j = 1; j <= pattern.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (pattern[j - 1] === c ? 0 : 1));
+    row = next;
+    best = Math.min(best, row[pattern.length]);
+  }
+  return best;
+}
+/**
+ * True when `s` names a card: `card:`, a selector-shaped token, or a run within NEAR_SELECTOR edits of one of `entries`'
+ * selectors once every character but ASCII letters and digits is dropped, so a look-alike, missing or extra character
+ * in a selector still names it.
+ */
+const namesCard = (s, entries) => {
+  const f = folded(s);
+  if (CARD_MENTION.test(f) || SEL_SHAPED.test(f) || LOOKALIKE_SEL.test(f)) return true;
+  const bare = f.toLowerCase().replace(/[^0-9a-z]/g, "");
+  return entries.some(e => editsToRun(e.sel.replace("-", ""), bare) <= NEAR_SELECTOR);
+};
 const chapterTitles = text => parsePlan(text).chapters.filter(c => c.key !== "decisions").map(c => c.title).join("\n");
 
 function chosenOption(entry, step, letter) {
@@ -199,8 +229,12 @@ function withStatus(lines, entry, status) {
   return out;
 }
 
-/** The entry a human's answer acts on, and the note without its `card:<sel>` selector. */
-function humanTarget(text, step, note) {
+/**
+ * The entry a human's answer acts on, and the note without its `card:<sel>` selector. A card named in the rest of the
+ * note is refused; without a leading selector, so is a card named anywhere in the note or in `comment`, in folded
+ * look-alike characters too. A named card is never passed over.
+ */
+function humanTarget(text, step, note, comment) {
   const entries = parseEscalations(text).filter(e => e.step === step);
   const listed = entries.length ? `; its selectors are ${selectors(entries)}` : "";
   const body = String(note ?? "").trimStart();
@@ -212,10 +246,14 @@ function humanTarget(text, step, note) {
     if (!sel) throw refusal(`the note's card: selector names no card${listed}`);
     const entry = entries.find(e => e.sel === sel);
     if (!entry) throw refusal(`Step ${step} has no escalation ${shownCard(sel)}${listed}`);
-    return { entry, note: after.slice(word.length).replace(/^[ \t]+/, "") };
+    const rest = after.slice(word.length);
+    if (namesCard(rest, entries)) throw refusal(`the note names another card after its card: selector; name one card${listed}`);
+    return { entry, note: rest.replace(/^[ \t]+/, "") };
   }
-  if (CARD_MENTION.test(body)) throw refusal(`the note names a card: selector that is not its first word; start the note with the selector${listed}`);
-  if (SEL_SHAPED.test(body) || entries.some(e => body.toLowerCase().includes(e.sel))) throw refusal(`the note holds a card's selector without card: at its start; start the note with card:<selector>${listed}`);
+  if (SELECTOR.test(folded(body))) throw refusal(`the note's card: selector is not written in plain letters, digits and -; retype it${listed}`);
+  if (CARD_MENTION.test(folded(body))) throw refusal(`the note names a card: selector that is not its first word; start the note with the selector${listed}`);
+  if (namesCard(body, entries)) throw refusal(`the note holds a card's selector without card: at its start; start the note with card:<selector>${listed}`);
+  if (comment != null && namesCard(comment, entries)) throw refusal(`the comment names a card outside its note; start the note with card:<selector>${listed}`);
   const open = entries.find(e => e.open);
   if (open) return { entry: open, note };
   const agentClosed = entries.filter(e => agentActor(e.status));
@@ -284,11 +322,12 @@ function decideAgent(text, { step, letter, card, role, reasoning, reviews, date 
   if (!entry) throw refusal(`Step ${step} has no escalation ${shownCard(card)}`);
   if (!entry.open) throw refusal(`Step ${step}'s escalation card:${entry.sel} is already closed (${oneLine(entry.status)})`);
   const chosen = chosenOption(entry, step, letter);
+  if (typeof reasoning !== "string") throw refusal("an agent answer needs its reasoning, as text");
   const why = modelText(reasoning, REASONING_LIMIT);
   if (!why) throw refusal("an agent answer needs its reasoning");
   if (!Array.isArray(reviews)) throw refusal("an agent answer needs its reviews, as a list");
   const reviewLines = reviews.map(r => {
-    if (!r || typeof r.role !== "string" || !ROLE.test(r.role) || !["pass", "object"].includes(r.verdict)) throw refusal(`a review needs a role matching ${ROLE.source} and a verdict of pass or object`);
+    if (!r || typeof r.role !== "string" || !ROLE.test(r.role) || !["pass", "object"].includes(r.verdict) || (r.objection != null && typeof r.objection !== "string")) throw refusal(`a review needs a role matching ${ROLE.source} and a verdict of pass or object, and any objection as text`);
     const objection = r.verdict === "object" ? modelText(r.objection, OBJECTION_LIMIT) : "";
     return `- **Review**: ${r.role}: ${r.verdict}${objection ? ` — ${objection}` : ""}`;
   });
@@ -313,12 +352,13 @@ function decideAgent(text, { step, letter, card, role, reasoning, reviews, date 
  * letter, sel, question }` when a human's answer overruled an agent's, else null. With `log`, an overrule's `record`
  * is the path of the card's decision record and `recordText` its overruled body, for the caller to write after the
  * plan (main() does, with writeRecord); both are null when the record is missing. decide() itself writes nothing.
+ * `comment` is the whole comment the note came from, so a card it names outside the note is refused.
  * @param {string} text
- * @param {{ step: number, option: string, note?: string, by?: string | null, date: string, actor?: "human" | "agent",
+ * @param {{ step: number, option: string, note?: string, comment?: string, by?: string | null, date: string, actor?: "human" | "agent",
  *   card?: string, role?: string, reasoning?: string, reviews?: { role: string, verdict: string, objection?: string }[],
  *   log?: string, plan?: string }} answer
  */
-export function decide(text, { step, option, card, note = "", by = null, date, actor = "human", role, reasoning, reviews = [], log, plan }) {
+export function decide(text, { step, option, card, note = "", comment, by = null, date, actor = "human", role, reasoning, reviews = [], log, plan }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`--date must be YYYY-MM-DD, not "${date}"`);
   const letter = String(option).toUpperCase();
   if (!/^[A-Z]$/.test(letter)) throw refusal("the answer must be one letter");
@@ -326,7 +366,7 @@ export function decide(text, { step, option, card, note = "", by = null, date, a
   if (actor !== "human") throw new Error(`actor must be human or agent, not ${JSON.stringify(String(actor)).slice(0, 40)}`);
   if (card != null) throw new Error("a human answer names its card with a card:<sel> note, not with card");
   if (log != null && !plan) throw new Error("--log needs the plan, which names the card's record");
-  const target = humanTarget(text, step, note);
+  const target = humanTarget(text, step, note, comment);
   const { entry } = target;
   note = target.note;
   const agentRole = entry.open ? null : agentActor(entry.status);
@@ -401,8 +441,10 @@ export function main(argv, { out = console.log, err = console.error, today = () 
   };
   try {
     let { step, option, text: note = "" } = opts;
+    let comment;
     if (opts.comment) {
-      const command = parseCommand(fs.readFileSync(path.resolve(opts.root, opts.comment), "utf8"));
+      comment = fs.readFileSync(path.resolve(opts.root, opts.comment), "utf8");
+      const command = parseCommand(comment);
       if (!command) return refuse("the comment carries no `/decide <step> <option> [note]` line");
       ({ step, option, text: note } = command);
     }
@@ -410,7 +452,7 @@ export function main(argv, { out = console.log, err = console.error, today = () 
     const before = fs.readFileSync(planAbs, "utf8");
     let result;
     try {
-      result = decide(before, { step, option, note, by: opts.by, date: opts.date ?? today(), log: opts.log == null ? undefined : logDir(opts.root, opts.log), plan: opts.plan });
+      result = decide(before, { step, option, note, comment, by: opts.by, date: opts.date ?? today(), log: opts.log == null ? undefined : logDir(opts.root, opts.log), plan: opts.plan });
     } catch (e) {
       if (e.refused) return refuse(e.message);
       throw e;

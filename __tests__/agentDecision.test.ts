@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { agentActor, cardId, decide, main as decideMain, openEscalations, parseEscalations, writeRecord } from "@/jig/bin/decide.mjs";
@@ -165,6 +165,8 @@ describe("an agent's answer", () => {
     expect(refusal(() => agent(text, { reasoning: " \n " }))).toMatchObject({ refused: true });
     expect(refusal(() => agent(text, { reviews: [{ role: "Tech", verdict: "pass" }] }))).toMatchObject({ refused: true });
     expect(refusal(() => agent(text, { reviews: [{ role: "tech-review", verdict: "fine" }] }))).toMatchObject({ refused: true });
+    for (const reasoning of [{ text: "two" }, ["two"], 2]) expect(refusal(() => agent(text, { reasoning }))).toMatchObject({ refused: true, message: "an agent answer needs its reasoning, as text" });
+    expect(refusal(() => agent(text, { reviews: [{ role: "tech-review", verdict: "object", objection: ["x", "y"] }] }))).toMatchObject({ refused: true });
   });
 
   it("is refused on a card a person already closed", () => {
@@ -242,9 +244,30 @@ describe("a person's overrule of an agent's answer", () => {
     for (const note of [`${sel} not two`, `(${sel.toUpperCase()}) not two`, `overrule ${sel} please`, `not two\nsee ${sel}`, `card${sel} not two`, `CARD${sel.toUpperCase()}`, `x${sel}`, `${sel}x`]) expect(refusal(() => decide(answered, { step: 2, option: "A", note, by: "octocat", date: DATE }))).toEqual({ refused: true, message: `the note holds a card's selector without card: at its start; start the note with card:<selector>; its selectors are ${listed}` });
     for (const note of [`card ${sel} not two`, `CARD-${sel} not two`, `card; ${sel} not two`]) expect(decide(answered, { step: 2, option: "A", note, by: "octocat", date: DATE }).overrules?.sel).toBe(sel);
     expect(refusal(() => decide(answered, { step: 2, option: "A", note: "Card games are fine", by: "octocat", date: DATE }))).toEqual({ refused: true, message: `Step 2 has no escalation card:games; its selectors are ${listed}` });
-    expect(decide(answered, { step: 2, option: "A", note: "cards are fine, see commit 1fec8ef", by: "octocat", date: DATE }).entry.question).toBe("Owner keeps this?");
+    for (const note of [`cards are fine, see commit ${sel.slice(0, 5)}`, "cards are fine, see commit 0a1b2c3"]) expect(decide(answered, { step: 2, option: "A", note, by: "octocat", date: DATE }).entry.question).toBe("Owner keeps this?");
+    expect(refusal(() => decide(answered, { step: 2, option: "A", note: `cards are fine, see commit ${sel.slice(0, 7)}`, by: "octocat", date: DATE }))).toMatchObject({ refused: true });
     for (const note of [`not two, card : ${sel}`, `not two\ncard：${sel}`]) expect(refusal(() => decide(answered, { step: 2, option: "A", note, by: "octocat", date: DATE }))).toMatchObject({ refused: true, message: expect.stringContaining("not its first word") });
     expect(decide(answered, { step: 2, option: "A", note: "discard: the old path", by: "octocat", date: DATE }).entry.question).toBe("Owner keeps this?");
+  });
+
+  it("refuses a second card after the selector, a card in look-alike characters, and a card named outside the note", () => {
+    const answered = agent(plan([KEEP, RETRY])).text;
+    const sel = selOf(answered, "Which retry count?");
+    const keep = selOf(answered, "Owner keeps this?");
+    const listed = `card:${keep}, card:${sel}`;
+    const say = (note: string, comment?: string) => () => decide(answered, { step: 2, option: "A", note, comment, by: "octocat", date: DATE });
+    for (const note of [`card:${keep} card:${sel}`, `card:${keep} ${sel}`, `card:${keep} — actually card: ${sel}`, `card:${keep}\ncard:${sel}`, `card:${keep} not ${sel.replace("-", "\u2013")}`, `card:${keep} not ${sel.slice(0, 4)}\ufe0f${sel.slice(4)}`, `card:${keep} not ${sel.replace("-", " - ")}`, `card:${keep} not ${sel.replace(/1$/, "\u0661")}`, `card:${keep} not l${sel.slice(1)}`]) expect(refusal(say(note))).toEqual({ refused: true, message: `the note names another card after its card: selector; name one card; its selectors are ${listed}` });
+    const wide = (s: string) => [...s].map(c => String.fromCodePoint(c.codePointAt(0)! + 0xfee0)).join("");
+    for (const note of [`${wide("card")}\uff1a${wide(sel)} not two`, `${wide("card")}\uff1a${sel}`, `\u200bcard:${sel}`, `c\u034fard:${sel}`]) expect(refusal(say(note))).toEqual({ refused: true, message: `the note's card: selector is not written in plain letters, digits and -; retype it; its selectors are ${listed}` });
+    for (const note of [`${wide(sel)} not two`, `${sel.slice(0, 4)}\u200b${sel.slice(4)} not two`, sel.replace("-", "\u2011"), sel.replace("-", "\u2013"), `${sel.slice(0, 2)}\u0435${sel.slice(3)}`, `${sel.slice(0, 4)}\u034f${sel.slice(4)} keep`, `${sel.slice(0, 4)}\u3164${sel.slice(4)}`, sel.replace("-", "\u058a"), sel.replace("-", "\u30fc"), sel.replace("-", "\u2011 "), sel.replace("-", ""), sel.replace(/1$/, "\u0661"), `l${sel.slice(1)}`, `\u2160${sel.slice(1)}`, `\u2502${sel.slice(1)}`, sel.slice(0, 8), `${sel.slice(0, 2)}\u0435${sel.slice(3).replace("-", " ")}`]) expect(refusal(say(note))).toEqual({ refused: true, message: `the note holds a card's selector without card: at its start; start the note with card:<selector>; its selectors are ${listed}` });
+    for (const comment of [`Overruling card:${sel}\n/decide 2 A`, `> the pm agent answered card:${sel}\n\n/decide 2 A`, `/decide 2 A\n/decide 2 B card:${sel}`, `> ${wide(sel)}\n/decide 2 A`, `Overruling ${sel.slice(0, 4)}\u034f${sel.slice(4)}\n/decide 2 A`, `Overruling ${sel.replace(/1$/, "\u0661")}\n/decide 2 A`]) expect(refusal(say("", comment))).toEqual({ refused: true, message: `the comment names a card outside its note; start the note with card:<selector>; its selectors are ${listed}` });
+    expect(say(`card:${sel} yes`, `> the pm agent answered card:${sel}, not card:${keep}\n/decide 2 A card:${sel} yes`)().overrules?.sel).toBe(sel);
+    for (const note of ["日本語のメモ", "überall-1 fine", "keep it, see the 2nd card", "Änderung-1 bitte prüfen", "проверка-2 пройдена", "これはテストです-1", "x86-64, utf-8, 2026-12-21", "fixed in 0123456789abcdef0123456789abcdef01234567, run 12345678901"]) expect(say(note, `thanks\n/decide 2 A ${note}`)().entry.question).toBe("Owner keeps this?");
+    const root = repoRoot(answered);
+    writeFileSync(join(root, "comment.txt"), `Overruling card:${sel}\n/decide 2 A\n`);
+    const r = cli(root, ["--comment", "comment.txt", "--by", "octocat"]);
+    expect([r.code, JSON.parse(r.out).reason]).toEqual([1, `the comment names a card outside its note; start the note with card:<selector>; its selectors are ${listed}`]);
+    expect(readFileSync(join(root, PLAN), "utf8")).toBe(answered);
   });
 
   it("overrules a wrapped agent-closed entry without touching the lines after it", () => {
@@ -360,6 +383,18 @@ describe("a person's overrule of an agent's answer", () => {
     })();
     expect(["EISDIR", "ENOTEMPTY", "EEXIST", "EPERM"]).toContain(r6);
     expect(readdirSync(real)).toEqual([`${id}.json`]);
+    if (process.getuid?.() !== 0) {
+      const readOnly = repoRoot(answered, { [`${id}.json`]: record });
+      chmodSync(join(readOnly, "docs/decisions"), 0o555);
+      try {
+        const r7 = cli(readOnly, ["--step", "2", "--option", "A", "--by", "octocat", "--log", "docs/decisions"]);
+        expect(r7.code).toBe(2);
+        expect(readFileSync(join(readOnly, PLAN), "utf8")).toBe(answered);
+        expect(readdirSync(join(readOnly, "docs/decisions"))).toEqual([`${id}.json`]);
+      } finally {
+        chmodSync(join(readOnly, "docs/decisions"), 0o755);
+      }
+    }
     const broken = repoRoot(answered, { [`${id}.json`]: "[1, 2]\n" });
     const r2 = cli(broken, ["--step", "2", "--option", "A", "--by", "octocat", "--log", "docs/decisions"]);
     expect(r2.code).toBe(2);
