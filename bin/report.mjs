@@ -22,10 +22,10 @@
  * else sits below the `---`. An entry's `see:` path is linked on the integration branch (a code span without a
  * `--run-url`, or when the checkout does not hold the file); a round note with a `manifest.json` beside it in the checkout gets the design wording and reply.
  * A pull-request body starts with the four template lines, then the DoD table (every
- * line, its status and its evidence link), the verdicts, the steps and their reviews, the autonomous decisions, the
- * attended checklist, the harness metrics row (metrics.mjs over `--records`, else `.anvil-runs`; the jobs come
- * from `--jobs`, or from `gh run view` when `--run-url` is the GitHub Actions run this process runs in and
- * `--blocked` is not given) and that report as JSON in a collapsed block, clipped at 8 KB and to the body limit.
+ * line, its status and its evidence link), the verdicts, the steps and their reviews, the decisions (counted by who
+ * took them: a worker, an agent or a human, with the agents' listed apart), the attended checklist, the harness
+ * metrics row (metrics.mjs over `--records`, else `.anvil-runs`; the jobs come from `--jobs`, or from `gh run view`
+ * when `--run-url` is the GitHub Actions run this process runs in and `--blocked` is not given) and that report as JSON in a collapsed block, clipped at 8 KB and to the body limit.
  * With `--out`, the metrics report is also written to `metrics.json` beside the body, for either kind.
  *
  *   json     `{ kind: pr|blocked, title, issue, branch, dod: { verdict, green }, liveLines, open, question, written, body }`
@@ -70,8 +70,8 @@ const oneLine = s => String(s ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").rep
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const link = (label, url) => (url && URL_SAFE.test(url) ? `[${label}](${url})` : "—");
 /** Plan prose as inert markdown: no HTML or entities, no markdown links or images, no @-mentions (a bare URL still shows as one). */
-const plain = s => oneLine(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\\[\]]/g, "\\$&").replace(/@(?=[A-Za-z0-9])/g, "@\u200b");
-const prose = (s, n) => plain(clip(oneLine(s).replace(/`/g, ""), n));
+export const plain = s => oneLine(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[\\[\]]/g, "\\$&").replace(/@(?=[A-Za-z0-9])/g, "@\u200b");
+export const prose = (s, n) => plain(clip(oneLine(s).replace(/`/g, ""), n));
 
 function chapterBody(lines, chapters, match) {
   const at = chapters.findIndex(match);
@@ -106,7 +106,7 @@ export function planFacts(text) {
       const f = /^- \*\*Plan impact\*\*:\s*([A-Za-z]+)/.exec(body[j]);
       if (f) impact = f[1].toLowerCase();
     }
-    decisions.push({ step: Number(m[1]), title: plain(m[2]), impact, human: /^Human:/.test(m[2]) });
+    decisions.push({ step: Number(m[1]), title: plain(m[2]), impact, actor: /^Human:/.test(m[2]) ? "human" : /^Agent \(/.test(m[2]) ? "agent" : "worker" });
   }
   const followUps = [];
   const residuals = chapterBody(lines, chapters, c => c.key === "residuals");
@@ -409,7 +409,7 @@ export function renderPr(ctx) {
   const { facts, rows, grade, dod, reviews, opts } = ctx;
   const findings = ctx.findings ?? [];
   const followUps = facts.followUps ?? [];
-  const notable = facts.decisions.filter(d => d.impact === "notable" && !d.human);
+  const notable = facts.decisions.filter(d => d.impact === "notable" && d.actor === "worker");
   const loose = [followUps.length && `${followUps.length} open follow-up${followUps.length > 1 ? "s" : ""}`, findings.length && `${findings.length} unfixed review finding${findings.length > 1 ? "s" : ""}`].filter(Boolean).join(" and ");
   const triage = loose ? `what to do with the ${loose} below (file an issue or drop each)` : "";
   const onGreen = rows.some(r => r.kind === "live") ? "merge once its checks, the live gate among them, are green" : "merge on green";
@@ -449,10 +449,14 @@ export function renderPr(ctx) {
     const said = r ? (r.length ? r.map(v => `${v.agent} ${v.verdict}${v.blockers ? ` (${v.blockers} blocker${v.blockers > 1 ? "s" : ""})` : ""}`).join(", ") : "none recorded") : "—";
     out.push(`| ${s.n} | ${cell(s.title)} | ${s.done ? `✅ DONE${s.stamp ? ` (${s.stamp})` : ""}` : "⏳ open"} | ${said} |`);
   }
-  const human = facts.decisions.filter(d => d.human).length;
-  out.push("", `### Decisions (${facts.decisions.length - human} autonomous, ${human} by a human)`, "");
+  const by = actor => facts.decisions.filter(d => d.actor === actor);
+  out.push("", `### Decisions (${by("worker").length} autonomous, ${by("agent").length} by an agent, ${by("human").length} by a human)`, "");
   if (!facts.decisions.length) out.push("None.");
   for (const d of facts.decisions) out.push(`- Step ${d.step} — ${d.title}${d.impact ? ` · plan impact: **${d.impact}**` : ""}`);
+  if (by("agent").length) {
+    out.push("", "Answered by an agent:", "");
+    for (const d of by("agent")) out.push(`- Step ${d.step} — ${d.title}`);
+  }
   out.push("", "The entries are in the plan's Autonomous Decisions chapter.");
   if (findings.length) {
     out.push("", `### Unfixed review findings (${findings.length})`, "", "Should-fix findings the reviewers still raised on the tree each step merged, NITs on a passing verdict included. The gate lets a step finish on these, and nothing tracks them unless someone files them. One may repeat a decision or follow-up.", "");

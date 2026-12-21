@@ -645,7 +645,7 @@ describe("decide.mjs", () => {
     writeFileSync(join(root, "comment.txt"), "/decide 2 A keep the old one\n");
     const out: string[] = [];
     expect(decideMain(["--plan", PLAN, "--root", root, "--comment", "comment.txt", "--by", "octocat", "--date", "2026-10-12"], { out: (s: string) => out.push(s), err: () => {} })).toBe(0);
-    expect(JSON.parse(out.join("\n"))).toEqual({ verdict: "DECIDED", step: 2, option: "A", wave: 2, remaining: 1, next: { step: 0, question: "Merging origin/dev into anvil/fix stopped: conflicts in package.json." }, confirmation: "Recorded A for Step 2, with your note: ``` keep the old one ```." });
+    expect(JSON.parse(out.join("\n"))).toEqual({ verdict: "DECIDED", step: 2, option: "A", wave: 2, remaining: 1, next: { step: 0, question: "Merging origin/dev into anvil/fix stopped: conflicts in package.json." }, confirmation: "Recorded A for Step 2, with your note: ``` keep the old one ```.", overruled: false });
     const refused: string[] = [];
     expect(decideMain(["--plan", PLAN, "--root", root, "--step", "2", "--option", "A"], { out: (s: string) => refused.push(s), err: () => {} })).toBe(1);
     expect(JSON.parse(refused.join("\n"))).toEqual({ verdict: "DECIDE_REFUSED", reason: "no open escalation for Step 2" });
