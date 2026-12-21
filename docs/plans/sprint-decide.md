@@ -1119,6 +1119,10 @@ Claude Code 2.1.293 and 2.1.309.
   drop one of them. The marker re-read and the lock keep the plan consistent; the dropped dispatch is re-sent by
   hand.
 
+## Escalations
+
+- **(Step 2)** A person's '/decide' note can name the agent answer it overrules by starting with 'card:<sel>'. Three review rounds each found a new mistyped form that answered the step's other open question instead, so review stopped as not converging. This branch now refuses any note that holds 'card:', a selector-shaped token or one of the step's selectors anywhere except as a leading 'card:<sel>'; the cost is that notes such as "Card games …" or "build 20261221-1" are refused too. Should Step 2 keep this rule? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep it, and re-run Step 2 from this branch so a fresh review round checks it; B — make the selector strict: accept only an exact leading 'card:<sel>', and refuse any note that holds the word "card" or a selector-shaped token anywhere else · default: A · consequence: Step 2 stays unfinished, so Steps 4, 5, 8, 10 and 12, which depend on it, wait · kind: question · status: open
+
 ## Residuals
 None yet. A session appends `- **(→ Step N)** <carry-forward and why>` here.
 
