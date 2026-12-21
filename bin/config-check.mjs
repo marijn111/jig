@@ -41,6 +41,12 @@ export const DEFAULTS = {
   "ci.awsEnvironment": null,
   "ci.autoDispatch": null,
   "design.capture": null,
+  "factory.policy": null,
+  "factory.log": null,
+  "factory.neverDelegate": null,
+  "factory.delegable": null,
+  "factory.uiPaths": null,
+  "factory.budget": null,
 };
 
 export const SAFE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
@@ -59,7 +65,7 @@ const singleLine = v => typeof v === "string" && v.trim() !== "" && v === v.trim
  * Every adapter the core calls: `{ key, type, what, nullable?, optional? }` (an optional one may be absent). `type` picks the check: `command`, `file`, `dir`
  * (must exist), `path` (a safe relative path that need not exist yet), `outputDir`, `branch`, `flowBranches`,
  * `region`, `environment`, `version`, `text`, `integer`, `flag`, `regexList`, `tsconfigs`, `packages`, `ere`, `shards`, `profile`, `board`, `sandboxGuard`,
- * `secretNames`, `overlaysDir`, `crossReview`.
+ * `secretNames`, `overlaysDir`, `crossReview`, `delegationRules`, `delegable`, `budget`.
  */
 export const ADAPTERS = [
   { key: "ci.outputDir", type: "outputDir", what: "where sync-jig renders jig/ci/*.yml" },
@@ -99,6 +105,12 @@ export const ADAPTERS = [
   { key: "board", type: "board", what: "the GitHub Projects board the interactive commands write Status and Size to", nullable: true },
   { key: "guard.sandbox", type: "sandboxGuard", what: "the sandbox tool the headless guardrail keeps a worker from deleting or deploying over: its delete command, the ephemeral and pool identifier patterns, the deploy script and the attended reset prefix", nullable: true },
   { key: "design.capture", type: "command", what: "the design round capture the graph's design-capture job runs, read-only, per round that waits on a pick: it takes `--manifest <round>/manifest.json --out <dir>` and writes the images and a capture.json (null or absent: a round's gallery says the project takes no screenshots)", nullable: true, optional: true },
+  { key: "factory.policy", type: "file", what: "the decision policy the factory's PM agent reads", nullable: true, optional: true },
+  { key: "factory.log", type: "path", what: "the directory of the factory's decision records, one JSON file per answered card", nullable: true, optional: true },
+  { key: "factory.neverDelegate", type: "delegationRules", what: "the rules whose cards always go to a person: a non-empty list of `{ class, paths, keywords }`, paths and keywords being regexes matched case-insensitively", nullable: true, optional: true },
+  { key: "factory.delegable", type: "delegable", what: "what an agent may answer: `{ kinds, questionPaths }`, kinds holding at most `infra`, questionPaths the regexes every path of a delegable question matches", nullable: true, optional: true },
+  { key: "factory.uiPaths", type: "regexList", what: "regexes over a card's paths that bring the designer into its review", nullable: true, optional: true },
+  { key: "factory.budget", type: "budget", what: "the factory's spend: `{ sessionCeilingUsd }`, the dollar ceiling of one model session, above 0 and at most 50", nullable: true, optional: true },
   { key: "review.cross", type: "crossReview", what: "the models outside the implementing family that give each passed step an advisory second opinion: an OpenAI-compatible `baseUrl` and its `models`, the key in JIG_CROSS_REVIEW_KEY", nullable: true },
 ];
 
@@ -617,6 +629,15 @@ function checkValue(a, value, ctx) {
     case "crossReview":
       out.push(...checkCrossReview(value));
       break;
+    case "delegationRules":
+      out.push(...checkDelegationRules(value));
+      break;
+    case "delegable":
+      out.push(...checkDelegable(value));
+      break;
+    case "budget":
+      out.push(...checkBudget(value));
+      break;
     default:
       out.push(`unknown adapter type ${a.type}`);
   }
@@ -692,6 +713,62 @@ export function checkCrossReview(c) {
   between("maxDiffChars", 1000, 2000000);
   if (c.privacy !== undefined && !CROSS_PRIVACY.includes(c.privacy)) out.push(`privacy must be one of ${CROSS_PRIVACY.join(", ")}`);
   for (const k of Object.keys(c)) if (!CROSS_FIELDS.includes(k)) out.push(`${k} is not a review.cross field`);
+  return out;
+}
+
+/** The classes card.mjs gives a card of its own: the four escalation kinds, then the ones that send a card to a person. A rule may not take one. */
+export const RESERVED_CLASSES = ["infra", "conflict", "dod-red", "question", "linked", "referred", "capped", "manual", "unclassified"];
+/** The factory keys a section sets all of or none of; factory.uiPaths may be absent. */
+export const FACTORY_REQUIRED = ["factory.policy", "factory.log", "factory.neverDelegate", "factory.delegable", "factory.budget"];
+const DELEGABLE_KINDS = ["infra"];
+const RULE_CLASS = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+/** Problems with `list` as a list of regexes matched case-insensitively, each message led by `name`. */
+function regexProblems(name, list) {
+  if (!Array.isArray(list) || !list.every(p => typeof p === "string" && p)) return [`${name} must be an array of non-empty regular expressions`];
+  const out = [];
+  for (const p of list) {
+    try {
+      new RegExp(p, "i");
+    } catch (err) {
+      out.push(`${name} \`${p}\`: ${err.message}`);
+    }
+  }
+  return out;
+}
+
+export function checkDelegationRules(rules) {
+  if (!Array.isArray(rules) || !rules.length) return ["must be a non-empty array of `{ class, paths, keywords }` rules"];
+  const out = [];
+  rules.forEach((rule, i) => {
+    const at = `[${i}]`;
+    if (!isObject(rule)) return out.push(`${at} must be an object (class, paths, keywords)`);
+    if (typeof rule.class !== "string" || !RULE_CLASS.test(rule.class)) out.push(`${at}.class must be a lowercase kebab-case name, such as \`outreach\``);
+    else if (RESERVED_CLASSES.includes(rule.class)) out.push(`${at}.class \`${rule.class}\` is a class jig gives a card itself (${RESERVED_CLASSES.join(", ")})`);
+    for (const k of ["paths", "keywords"]) out.push(...regexProblems(`${at}.${k}`, rule[k]));
+    if (Array.isArray(rule.paths) && Array.isArray(rule.keywords) && !rule.paths.length && !rule.keywords.length) out.push(`${at} matches nothing: paths and keywords are both empty`);
+    for (const k of Object.keys(rule)) if (!["class", "paths", "keywords"].includes(k)) out.push(`${at}.${k} is not a rule field`);
+  });
+  return out;
+}
+
+export function checkDelegable(d) {
+  if (!isObject(d)) return ["must be an object (kinds, questionPaths)"];
+  const out = [];
+  if (!Array.isArray(d.kinds) || !d.kinds.every(k => DELEGABLE_KINDS.includes(k)) || new Set(d.kinds).size !== d.kinds.length) {
+    out.push(`kinds must list at most ${DELEGABLE_KINDS.map(k => `\`${k}\``).join(", ")}, each once: the factory carries out an answer only by dispatching the run, so a conflict or dod-red stop is a person's, and a question is delegable only through questionPaths`);
+  }
+  out.push(...regexProblems("questionPaths", d.questionPaths));
+  for (const k of Object.keys(d)) if (!["kinds", "questionPaths"].includes(k)) out.push(`${k} is not a factory.delegable field`);
+  return out;
+}
+
+export function checkBudget(b) {
+  if (!isObject(b)) return ["must be an object (sessionCeilingUsd)"];
+  const out = [];
+  const c = b.sessionCeilingUsd;
+  if (typeof c !== "number" || !Number.isFinite(c) || c <= 0 || c > 50) out.push("sessionCeilingUsd must be a number of dollars above 0 and at most 50");
+  for (const k of Object.keys(b)) if (k !== "sessionCeilingUsd") out.push(`${k} is not a factory.budget field`);
   return out;
 }
 
@@ -850,6 +927,12 @@ export function checkConfig(config, { root, env = process.env }) {
     for (const message of checkValue(a, value, ctx)) err(a.key, "value", message);
     if (reasonOf(a.key)) warn(a.key, "reason", `reasons.${a.key} is set, but the adapter is not null`);
   }
+
+  const factory = lookup(config, "factory");
+  if (factory !== undefined && !isObject(factory)) err("factory", "shape", `must be an object (${ADAPTERS.filter(a => a.key.startsWith("factory.")).map(a => a.key.slice(8)).join(", ")})`);
+  const set = ADAPTERS.filter(a => a.key.startsWith("factory.") && lookup(config, a.key) != null).map(a => a.key);
+  const unset = FACTORY_REQUIRED.filter(key => !set.includes(key));
+  if (set.length && unset.length) err("factory", "partial", `sets ${set.join(", ")} but not ${unset.join(", ")}: a factory needs all of ${FACTORY_REQUIRED.join(", ")}, and a project without one sets none of them`);
 
   const driver = lookup(config, "ci.driver");
   const driverLib = lookup(config, "ci.driverLib");

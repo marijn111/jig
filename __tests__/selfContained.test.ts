@@ -42,7 +42,7 @@ const NAMED_DIRS = ["scripts", "docs", "amplify", ".verify"];
 const NAMES = /amplify|mirava|ampx/gi;
 
 /** The fallbacks config-check keeps for keys an older config lacks; each one is a config read's default. */
-const DEFAULT_KEYS = ["ci.autoDispatch", "ci.awsEnvironment", "design.capture", "memory.dir", "plan.dir", "plan.maxSteps", "report.prTitlePrefix", "verify.e2e", "verify.liveEvidence", "verify.tsc"];
+const DEFAULT_KEYS = ["ci.autoDispatch", "ci.awsEnvironment", "design.capture", "factory.budget", "factory.delegable", "factory.log", "factory.neverDelegate", "factory.policy", "factory.uiPaths", "memory.dir", "plan.dir", "plan.maxSteps", "report.prTitlePrefix", "verify.e2e", "verify.liveEvidence", "verify.tsc"];
 
 type Root = { name: string; dir: boolean };
 type Hit = { file: string; line: number; text: string; what: string };
