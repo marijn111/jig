@@ -518,7 +518,7 @@ Claude Code 2.1.293 and 2.1.309.
   not deleted.
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/agentDecision.test.ts __tests__/report.test.ts __tests__/metrics.test.ts __tests__/waveAttempt.test.ts __tests__/designRound.test.ts __tests__/designRoundGraph.test.ts __tests__/decideNote.test.ts __tests__/escalationKind.test.ts __tests__/escalationSee.test.ts __tests__/conflictUnion.test.ts __tests__/failureClass.test.ts __tests__/residualReroute.test.ts __tests__/selfContained.test.ts --testTimeout=30000`
 
-### Step 3 — Four role charters
+### Step 3 — Four role charters ✅ DONE (2026-12-21)
 - **Objective**: `roles/pm.md`, `roles/po-review.md`, `roles/tech-review.md` and `roles/designer.md`, read-only,
   each stating the one structured answer it returns, rendered by sync-jig into `.jig/roles/` only for a project
   whose `factory.policy` is set (decision 5).
@@ -647,7 +647,7 @@ Claude Code 2.1.293 and 2.1.309.
   repeated question getting its own id, an entry with `see:`, and a closed entry that is not a card.
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/card.test.ts __tests__/entrypoints.test.ts __tests__/configCheck.test.ts __tests__/selfContained.test.ts`
 
-### Step 5 — No worker path to a decision
+### Step 5 — No worker path to a decision ✅ DONE (2026-12-21)
 - **Objective**: a headless step session can neither record a decision nor write a decision record, and integrate
   refuses a worker fragment that forges one.
 - **Files**: `bin/guardrail.mjs` (🔴), `bin/fragments.mjs` (🟡), `bin/integrate.mjs` (🟡),
@@ -906,7 +906,7 @@ Claude Code 2.1.293 and 2.1.309.
 - **Acceptance criteria**: the DoD lines for step 9 pass.
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/factoryDecideWorkflow.test.ts __tests__/selfContained.test.ts __tests__/ciWorkflows.test.ts __tests__/syncJig.test.ts __tests__/optionalTemplates.test.ts __tests__/adoption.test.ts __tests__/configCheck.test.ts`
 
-### Step 10 — The relay marks an overrule
+### Step 10 — The relay marks an overrule ✅ DONE (2026-12-21)
 - **Objective**: when a person's `/decide` overrules an agent answer, the relay labels the issue, updates the
   decision record, says what happens next, and never dispatches on it.
 - **Files**: `ci/decision-relay.yml` (🔴 — it holds a write token), `__tests__/report.test.ts` (🟢),
@@ -940,7 +940,7 @@ Claude Code 2.1.293 and 2.1.309.
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/overruleRelay.test.ts __tests__/report.test.ts __tests__/ciWorkflows.test.ts __tests__/configCheck.test.ts __tests__/selfContained.test.ts`
 - **Attended follow-up**: A2
 
-### Step 11 — The graph starts the workflow and stops on the label
+### Step 11 — The graph starts the workflow and stops on the label ✅ DONE (2026-12-21)
 - **Objective**: the report job dispatches `factory-decide.yml` on a blocked run, and publish stops before a
   dispatch when the issue carries `jig-overruled`, for a project with a factory section only.
 - **Files**: `ci/anvil-graph.yml` (🔴), `__tests__/graph.test.ts` (🟢), `__tests__/waveRetry.test.ts` (🟢),
@@ -1134,6 +1134,20 @@ None yet. A session appends `- **(→ Step N)** <carry-forward and why>` here.
 - **(→ Step 8)** `decide()` refuses a person's note that has no leading `card:<sel>` when the comment names a card anywhere outside it, a quote-reply of the agent's comment included. It also refuses one that names a second card after its selector. So `commentBody` should tell the person to start the note with `card:<sel>` (the `/decide <step> <letter> card:<sel>` lines already do), and the round-trip test should quote-reply the agent's comment.
 - **(→ Step 10)** `decide.mjs` resolves `--log` and checks that it stays inside the root on every answer, not only on an overrule, so a `factory.log` that is a symlink out of the checkout makes even a plain `/decide` exit 2 with no JSON `reason`. Pass `--log` only when the configured log is a plain directory, or have the relay's "Not recorded" comment name the failure.
 
+- **(→ Step 7)** The charters (`roles/*.md`) tell the model: `letter` is empty when `decision` is `refer`; `reasoning` is one paragraph of at most 1,000 characters; a reviewer's `objection` is empty on `pass` and at most 500 characters. `PM_SCHEMA` and `REVIEW_SCHEMA` must accept exactly that (an empty `letter` with `refer`, an empty `objection` with `pass`). The charters also name what each prompt gives, and Step 7's prompts must supply it: the card (step, question, lettered options, default, consequence and the letters the factory can carry out), the path of the plan's base copy from the default branch (every role reads the goal chapters and the card's step there, and the run's plan only for the card and the stamps), the path of the run's plan, the policy path, the records to read, and on a revision the previous answer and each objection; a reviewer's prompt also carries the PM's letter and reasoning, and the designer's the path of the project's design-system doc from the default branch, copied into the `--add-dir` pin, when the project has one. No config key names that doc today (Step 7's Files hold neither `config.schema.json` nor `config-check.mjs`), so until one exists the designer's prompt names none and the designer objects to any pick that brings in a new component or pattern; that fails safe.
+- **(→ Step 6)** sync renders a charter to `.jig/roles/<role>.md` with the generated-header comment as the first frontmatter line (`# generated from jig/roles/<role>.md by sync-jig — do not edit`); `validate-shim.mjs`'s `parseFrontmatter` already skips it, so the runner should parse charters with it rather than a hand-rolled split.
+- **(→ follow-up, no step)** Give the designer a source for the project's design-system doc: a `factory.designSystem` key (a `file`, read from the default branch and pinned into the session's `--add-dir`), so the `designer` charter can judge against it rather than objecting to every new pattern. Out of Step 3's scope (a config change) and of Step 7's Files.
+
+- **(→ Step 8)** The guardrail's `decide-run` rule (`decisionProgram` in `bin/guardrail.mjs`) matches the recording bins by basename: `decide.mjs`, `jig-decide`, `agent-record.mjs` and `jig-agent-record`. Name the new bin `bin/agent-record.mjs` and its `package.json` entry `jig-agent-record`, or a headless worker could run it. The record job commits records under `factory.log` directly on `anvil/<slug>`, never through a worker branch, because integrate refuses a worker branch whose own commits touch that directory (it reads the directory from the merge base's config).
+- **(→ Step 12)** Document Step 5's guards in the README and the changelog's Unreleased section: the guardrail rules `decide-run` and `decision-log`, integrate's refusal of a worker branch that touches `factory.log`, the fold's refusal of a fragment holding a `— Human:` or `— Agent (` heading, and config-check's refusal of a `factory.log` inside `.git`, `.github`, `.jig`, `jig`, `.claude` or `.anvil-runs`, or overlapping `plan.dir` or `memory.dir` (`factoryLogProblem`).
+- **(→ follow-up, no step)** `driver/lib/anvilPrompts.sh` builds every step worker's prompt and lists what the fold refuses (a `## ` heading, a `### Step` line, an unclosed fence). It does not yet name Step 5's refusal of a `### Decision (Step <n>) — Human:` or `— Agent (` heading in any fragment. `commands/anvil-headless.md` does name it. Add it to the prompt in an attended change; that file was outside Step 5, and `anvilPrompts.test.ts` pins the prompt.
+
+- **(→ follow-up, no step)** (aimed at Step 11, already done) The relay's overrule comment (`ci/decision-relay.yml`) tells a person that the run "stops before its next wave" while the issue carries `jig-overruled`, and that a label left after the last wave "stops the next run of this plan at its first wave boundary". Publish's overrule step must make both true. The relay removes the label (`|| true`, silently) only on an ordinary answer's dispatch, just before `gh workflow run`. The relay never dispatches on an overrule, so publish is the only reader that clears the label after a stop.
+- **(→ Step 12)** The README's overrule section should say what the relay does with `factory.log`. It passes `--log` only when the default branch's `factory.log` is a plain relative path that resolves to a directory inside the run branch's checkout, outside `.git`; otherwise it warns. When decide.mjs fails on the record, the relay records the answer without it, and the overrule comment names the failure, so a bad log or record costs only the record update. The comment also prints the `gh workflow run anvil-graph.yml …` line that resumes the run by hand once the label is removed.
+
+- **(→ Step 9)** GitHub matches label names case-insensitively, so `jig-overruled` can sit on an issue as `Jig-Overruled` (the relay's `--add-label` reuses an existing label of any case). publish's check (Step 11) reads it with `gh api "repos/$GITHUB_REPOSITORY/issues/$issue/labels?per_page=100" --jq 'any(.[]; (.name | ascii_downcase) == "jig-overruled")'`, which needs only `issues` access; factory-decide's two label checks should match the same way, or an overruled run whose label differs in case is answered and resumed by an agent.
+- **(→ Step 12)** The README's overrule section should say that publish removes `jig-overruled` when it stops the run, and that re-running that run's publish job dispatches the stopped wave, as resuming by hand does (Step 11's comment says so on the issue).
+
 ## Autonomous Decisions (taken during unattended implementation)
 None yet. Each session appends its entries here.
 
@@ -1262,3 +1276,255 @@ None yet. Each session appends its entries here.
 - **Effect on plan**: one residual to Step 10.
 - **Plan impact**: none
 - **Revisit if**: a person reports a refused note that named no card, or a selector typed in look-alike characters reaches another entry.
+
+### Decision (Step 3) — Every overlay under roles/ is refused while factory.policy is unset
+- **Encountered**: the plan says an overlay at `roles/<name>.md` fails with `roles render only while factory.policy is set` when the factory is off, but not what an overlay under `roles/` that names no role (or a nested path) gets.
+- **Options**: A — any overlay path under `roles/` gets the roles message while the factory is off, and the generic "no jig source renders it" (which now lists "a role") while it is on; B — the roles message only for a `roles/<name>.md` whose role exists, the generic message otherwise.
+- **Chosen**: A — with the factory off no role renders at all, so the roles message is the true reason for every such overlay and points the adopter at the one switch that matters; with it on, the generic message names the missing source.
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: none
+- **Revisit if**: roles ever render without a factory.
+
+### Decision (Step 3) — The charters' output fields: an empty letter on a referral, an empty objection on a pass, and the clips Step 2 applies
+- **Encountered**: the plan names the fields (`decision`, `letter`, `reasoning`; `verdict`, `objection`) but not what `letter` holds on a referral, what `objection` holds on a pass, or how long the text may run.
+- **Options**: A — `letter` empty on `refer`, `objection` empty on `pass`, `reasoning` at most 1,000 characters and `objection` at most 500, the clips `decide()` already applies to the `Reasoning` and `Review` lines (Step 2); B — leave the shape to Step 7's schemas.
+- **Chosen**: A — the charter is what the model reads, so it has to say it; matching Step 2's clips means nothing the model writes within its charter is cut when recorded. Step 7's schemas must agree (residual to Step 7).
+- **Effect on plan**: Step 7's `PM_SCHEMA` must accept an empty `letter` with `refer`, and `REVIEW_SCHEMA` an empty `objection` with `pass`.
+- **Plan impact**: minor
+- **Revisit if**: Step 7 makes `letter` optional instead; then the charter's wording changes with it.
+
+### Decision (Step 3) — The charters read the owner's word only from the default branch
+- **Encountered**: round 1's reviewer showed that the plan's Goal, End result, Non-goals and a step's Objective and Changes are not guarded by integrate (`stepsContract` covers only headings, Depends on and Files), so a step worker can rewrite them on the run branch; and the designer's default slot found its standard through `CLAUDE.md` and the design skill in the working directory, which is the run branch.
+- **Options**: A — every charter reads the goal chapters and the step's text from the plan's base copy, uses the run's plan only for the card and the ✅ DONE stamps (reading the rest, worker-folded residuals and decisions included, as a claim), and trusts the base copy where the two differ; the designer takes its standard only from the files the prompt names, including a design-system doc from the default branch, and with none named objects to a pick that brings in a component or pattern the step does not already use; B — keep the plan's looser wording ("the run's plan, for the card's step").
+- **Chosen**: A — it is decision 6 of the plan applied to every role, not only the PM; the plan's own Step 3 bullet reads "the plan's goal chapters from the base copy the prompt names". A reviewer that cannot judge leans to an objection, as every charter says ("when in doubt, object").
+- **Effect on plan**: Step 7's prompts must name the base copy and, for the designer, a default-branch design-system doc inside the `--add-dir` pin (residual to Step 7).
+- **Plan impact**: minor
+- **Revisit if**: Step 7 cannot pin a design-system doc; then the designer objects to every new pattern.
+
+### Decision (Step 3) — factory.policy set to false counts as off, as a template's requires line does
+- **Encountered**: the plan says roles render while `factory.policy` is "neither absent nor null"; `switchedOff`, which Step 9's `# jig:requires factory.policy` will use, also treats `false` as off. Round 1's reviewer flagged the mismatch (nit).
+- **Options**: A — one predicate, `off` (absent, null or `false`), for both gates; B — the plan's literal wording, so a `false` policy renders the roles but not the workflow.
+- **Chosen**: A — config-check refuses `false` for a `file` key anyway, so only an unchecked config reaches it, and then the charters and the workflow switch together.
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 3) — Review rounds
+- **Encountered**: the step's adversarial review. A Medium step with no 🔴 file (`bin/sync-jig.mjs` is 🟡), and no user-facing surface, so one `code-review` per round and no `design-review`.
+- **Options**: n/a — this entry logs the rounds.
+- **Chosen**:
+  - **Round 1** (tree 5a63629), `code-review` at its default model: CHANGES_REQUESTED, 0 blockers, 2 should-fix, 4 nits. Should-fix 1, the charters read the step's Objective and Changes (and po-review and tech-review the goal chapters) from the run's plan, which a worker can edit; should-fix 2, the designer found its standard through `CLAUDE.md` and the design skill in the run branch's checkout. Both fixed (the base-copy decision above). Nits 3 (a false claim in tech-review), 4 (`false` read differently from `switchedOff`) and 5 (no switch-off test) fixed.
+  - **Round 2** (tree b74026b), the same reviewer briefed as returning: PASS, 0 blockers; should-fix 1 and 2 "resolved"; only nits left, logged below. Review ended here.
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 3) — Review nits left as they are
+- **Encountered**: nits from the two rounds that the final round did not fix.
+- **Options**: A — log them; B — change the code, which would need another round.
+- **Chosen**: A. None is a correctness or shipped-experience risk:
+  - Round 1, nit 5's message: "sync prints 'kept … not a sync-jig output', which is untrue for these files" (a role kept after the factory is switched off). It is the message every dropped `.jig/` output already gets (`bin/sync-jig.mjs`'s `kept` report); the behaviour is the plan's, and the test pins it.
+  - Round 1, nit 6: "Nothing would catch `roles` being removed from CORE" (`bin/vendor.mjs`). `vendor.test.ts`, outside this step's Files, pins only `bin`.
+  - Round 2: "the residual asks Step 7 for the default-branch design-system doc … but no config key or Step 7 flag names that doc". The Step 7 residual now says so, and a follow-up residual proposes the key; with none, the designer objects to new patterns, which fails safe.
+  - Round 2: "an adopter overlay of the design-system slot that names a repo path … reopens should-fix 2". The rule "Take your standard only from the files the prompt names" sits outside the slot, so an overlay cannot drop it; an adopter's own overlay text is the adopter's choice.
+  - Round 2: "'the owner's earlier answers' has no stated source now that … every decision in the run's plan … is a claim". The prompt's decision records are that source (the charter's input list names them, and an `overruled` one as the owner correcting an agent).
+- **Effect on plan**: one follow-up residual (the design-system doc key).
+- **Plan impact**: none
+- **Revisit if**: a designer session objects to most UI cards for want of a design-system doc.
+
+### Decision (Step 5) — The forged-heading refusal covers every fragment, fenced or not
+- **Encountered**: the plan says `fragmentProblem` refuses a fragment holding a `— Human:` or `— Agent (` heading, without saying which fragment kinds, or whether a heading inside a code fence counts.
+- **Options**: A — refuse it in every fragment (escalations, residuals, decisions), inside a fence too, with up to three leading spaces; B — refuse it only in `decisions.md` and outside fences.
+- **Chosen**: A — `fragmentProblem` is one check for all three kinds (`readFragments` in `bin/integrate.mjs` maps it over every fragment), and the readers (`report.mjs`, `metrics.mjs`, Step 4's `agentAnswers`) count headings without regard to fences, as the `### Step` rule already assumes. An honest worker never writes either heading, so nothing honest is refused. `__tests__/decideNote.test.ts`, which is outside Step 5's Files, used `fragmentProblem` to check that decide's own `— Human:` entry adds no structure; it now checks the lines after that heading, because the heading itself is what the new rule refuses.
+- **Effect on plan**: none — contained within Step 5.
+- **Plan impact**: minor
+- **Revisit if**: a reader starts skipping fenced headings, or a fragment kind legitimately needs to quote an answer heading.
+
+### Decision (Step 5) — integrate's factory.log check trusts the merge base's commits, compares in any case and counts the log path itself
+- **Encountered**: the plan reads "its own commits" as `git log <ref> ^HEAD`. Three edge cases were left open: a worker that merged `origin/<base>` while the integration branch's own merge of it stopped, a record path spelled in another letter case, and a commit that replaces the log directory with a symlink.
+- **Options**: A — `git log <ref> ^HEAD ^<merge base>`, case-insensitive, matching the directory path itself as well as anything under it; B — `^HEAD` only, matching exact case and only paths under the directory.
+- **Chosen**: A — the default branch is trusted (decision 6), so its records are never a worker's forgery; a case twin or a symlink in the log's place could still mislead a reader on a case-insensitive checkout or through a link. `attributeFiles` and the new `decisionLogFiles` share one `ownFiles` helper. When the merge base cannot be read, no extra note is added (the memory note already says so, and `memoryUnion.test.ts` pins the notes), and the check is skipped, as it is without `--merge-base`.
+- **Effect on plan**: none — contained within Step 5.
+- **Plan impact**: minor
+- **Revisit if**: records ever reach the run branch through a worker merge rather than through the relay or the record job.
+
+### Decision (Step 5) — config-check refuses a factory.log in jig's state or overlapping plan.dir or memory.dir (the Step 5 residual)
+- **Encountered**: the residual asks config-check to refuse a `factory.log` under `.git`, `.jig/…`, `jig/…`, `plan.dir` or `memory.dir`, because integrate now refuses a step branch that touches it. `bin/config-check.mjs` is not in Step 5's Files, and the residual does not say whether a log that *contains* the plan directory counts, or what to do about `.claude/agent-memory` or `.anvil-runs`.
+- **Options**: A — a new exported `factoryLogProblem`: refuse `.git`, `.github`, `.jig`, `jig`, `.claude` and `.anvil-runs` (any case) and any overlap with `plan.dir` or `memory.dir`, in either direction; B — reuse `MEMORY_DIR_REFUSED` and refuse only a log inside those directories.
+- **Chosen**: A — a log that holds `plan.dir` (say `docs`) refuses every step just as one inside it does, and `.claude/agent-memory` is written by every worker's reviewers, which `MEMORY_DIR_REFUSED` does not cover. The comparison ignores case, as the guardrail's does.
+- **Effect on plan**: closes the Step 5 residual. A project that already set such a log (none has one yet; the factory section first ships in this plan) is refused by config-check.
+- **Plan impact**: minor
+- **Revisit if**: a project needs its decision log inside `.claude/` or beside its plans.
+
+### Decision (Step 5) — How the guardrail finds a recording bin, and where the log rule reads its directory
+- **Encountered**: the plan names the forms to catch, but not which `npx`, `npm` and `node` options take a value, nor what to do with a glob, a computed script name or an unusable `factory.log`. Round 1's reviewers showed that a scan which stops at the first word after an unlisted option lets `node --disable-warning X bin/decide.mjs` run.
+- **Options**: A — fail closed. For `node`, after an option the scan does not know takes no value, a word that is not a script file (`.js`, `.mjs`, `.cjs`, `.ts`, …) is read as that option's value and the scan goes on. Launchers (`npx`, `bunx`, `pnpm`, `yarn`, and `npm` up to `exec`/`x`) read each word after a flag as a possible value, and check it as a recorder. Every `-c`, `--call`, `--call=` and `-…c` call string is checked as a command. A glob or brace list matching a recorder counts, and so does a `node` script whose file name (its last path part) is built from a variable; B — read the first word after the flags as the program, with fixed lists of value-taking options.
+- **Chosen**: A — B lets any unlisted option hide the script. A's cost is a rare false denial, such as `npx --yes cowsay decide.mjs` or `node $SCRIPT`; a worker writes the name literally instead. `command -v <bin>` is allowed, and so are `node -c/-e/-p`, a heredoc or stdin fed to `node` and `node <script> bin/decide.mjs`: inline or stdin code is the bypass decision 12 accepts. So is a path the shell computes in full (`node "$(echo bin/decide.mjs)"`, `node ${X:-bin/decide.mjs}`) and an interpreter named by a variable (`$NODE bin/decide.mjs`, `$(which node) …`). Those are deliberate evasion, like `node -e`, and integrate's refusals of the plan chapters and of `factory.log` still hold. A call string nested or braced past the parser's limits is `unparsed`. `decisionLogDir` reads `<root>/jig.config.json` on each call and strips a trailing slash. It gives no rule for a missing, non-string, unsafe or `.` value, or for an unreadable config. The rule runs whether or not `jig.lock.json` exists. The log check comes after the existing path rules, so a path already protected keeps its rule's name.
+- **Effect on plan**: Step 8 must name its bin `bin/agent-record.mjs`, with the package bin `jig-agent-record`.
+- **Plan impact**: minor
+- **Revisit if**: a project runs the recording bins under another name or launcher, or the false denials get in workers' way.
+
+### Decision (Step 5) — A find or rsync delete whose root holds factory.log is denied, the repository root included
+- **Encountered**: round 1 (haiku) showed that `find docs -type f -delete` and `rsync -a --delete empty/ docs/factory/` delete records, while `rm -rf docs` was already denied. `writeTargets` gives find roots and rsync destinations no ancestor flag, and adding it for every rule would also deny `find . -delete` as a workflow write in every project.
+- **Options**: A — mark a deleting find's roots, an `rsync --delete*` destination and `--remove-source-files` sources as holders, which only the `decision-log` rule reads (`holdsDecisionLog`); B — set the ancestor flag on them for every rule; C — leave it to integrate's refusals.
+- **Chosen**: A — it closes the gap, and the holder mark is read only by the `decision-log` rule. In a project with a factory, `find . -name '*.tmp' -delete` and any `find <root holding the log> -exec <writer>` (`sed -i`, `cp`) are denied too, because find's filters and exec targets cannot be judged statically; a worker narrows the root (`find src …`). `rsync --remove-source-files` now lists its sources as write targets for every rule, which also denies it a source under `.github/workflows/` or `jig.config.json`; that is the existing rules applying to a delete they missed before. A project without a factory sees no other change.
+- **Effect on plan**: none — contained within Step 5.
+- **Plan impact**: minor
+- **Revisit if**: workers in factory projects keep hitting the root-level find denial.
+
+### Decision (Step 5) — integrate also checks the merge's result under factory.log
+- **Encountered**: round 1 (opus and sonnet, should-fix, reproduced): `git log --cc` leaves out a merge commit's path that equals one of its parents. So a worker branch that merges the run branch with `-s ours` deletes or rewinds a record the relay or the factory committed, and its own log lists nothing.
+- **Options**: A — after merging, undo the merge and escalate as a conflict when it deletes a path at the log or leaves one different from the merge base's, as `mergedAttributes` does for `.gitattributes`; B — the own-commits check only, as the plan words it.
+- **Chosen**: A — decision 12 makes integrate the backstop, and deleting a referral record would make its card delegable again. An honest merge never deletes or rewrites a record, and a record from the default branch matches the merge base. Both checks also flag a file or link put in place of a directory holding the log, and a refusal lists at most five paths.
+- **Effect on plan**: none — contained within Step 5.
+- **Plan impact**: minor
+- **Revisit if**: the factory starts rewriting records on the default branch while a run is open.
+
+### Decision (Step 5) — Round 1 findings not taken
+- **Encountered**: round 1's haiku reviewer raised two should-fix items, and opus and sonnet raised nits, that this step does not change.
+- **Options**: A — take each as described below; B — widen Step 5 to cover them.
+- **Chosen**: A.
+  - haiku, should-fix, "the backstop reads factory.log only from the base config … a branch that relocates the log in its own config and commits a record under the new directory passes integrate". Not taken. The factory reads its config, charters and records from the default branch (decision 6), so records in a relocated directory on the run branch are never read. The guardrail's `config-write` rule denies the edit, and the run's pull request shows it to the person who merges it (A1).
+  - haiku, should-fix, "a stdin-fed node … `node < bin/decide.mjs` and `cat bin/decide.mjs | node`". Not taken. Code that `node` reads from stdin is the same class as `node -e`, the bypass decision 12 accepts, and denying it would also deny the heredoc scripts workers use.
+  - opus, nit: `anvilPrompts.sh` does not name the new fragment refusal. Logged as a follow-up residual, since that file is outside Step 5.
+  - sonnet, nit: `ln -s` then a write through the new link in one command. Not taken: the guardrail resolves only links that exist when it checks, a limit every path rule already has, and integrate refuses the committed result.
+- **Effect on plan**: none.
+- **Plan impact**: minor
+- **Revisit if**: R2b reads any factory configuration from the run branch.
+
+### Decision (Step 5) — Review rounds
+- **Encountered**: Step 5 touches a 🔴 file (`bin/guardrail.mjs`), so round 1 ran three `code-review` tiers and later rounds one `code-review` at its default model.
+- **Options**: A — the rounds below; B — n/a.
+- **Chosen**: A.
+  - Round 1, tree `9628fc81`. Opus: 0 blockers, 2 should-fix (unlisted node and launcher value options; `--cc` hides a merge commit's record delete or rewind), 3 nits. Sonnet: 0 blockers, 1 should-fix (the same `--cc` gap, reproduced), 5 nits. Haiku: 3 blockers (B1 unlisted value options and `--call=`/`-yc` forms; B2 glob, brace and variable script names; B3 `find`/`rsync` deletes holding the log), 2 should-fix (S1 a relocated log in the branch's own config; S2 stdin-fed node), 4 nits. All 3 blockers and the `--cc` should-fix were fixed. S1 and S2 were not taken (entry above).
+  - Round 2, tree `0e43e12b`, code-review at its default model: every round-1 blocker and the fixed should-fix resolved; 0 blockers, 1 should-fix, 3 nits. A clean round. The should-fix is logged below, not fixed, and review ended.
+- **Effect on plan**: none.
+- **Plan impact**: minor
+- **Revisit if**: n/a.
+
+### Decision (Step 5) — Round 2 findings logged, not fixed
+- **Encountered**: round 2's reviewer, after resolving every round-1 item, left one should-fix and three nits.
+- **Options**: A — log them; B — fix them, at the cost of another round.
+- **Chosen**: A. None is a correctness or shipped-experience risk; the reviewer itself calls the should-fix not a blocker, because integrate's refusals still hold.
+  - Should-fix: "decide-run still misses a recorder named through a substitution or variable that holds a '/', or a variable interpreter: `node ${X:-bin/decide.mjs}`, `node "$(echo bin/decide.mjs)"`, `node $(ls bin/dec*)`, `$(which node) bin/decide.mjs`, `$NODE bin/decide.mjs` are allowed … contradicting the decision's 'a node script name built from a variable counts'; integrate's plan-chapter and factory.log refusals still backstop it". The guardrail decision above now states which computed forms count (a computed file name) and which are the accepted evasion class (a fully computed path, a variable interpreter), like `node -e` in decision 12.
+  - Nit: "`if command -v jig-decide >/dev/null; then …` and `! command -v jig-decide` are denied as `decide-run`". A false denial of an existence probe behind a shell keyword. A worker writes the probe on its own line, or uses `which`.
+  - Nit: "the decision says the new `holder` flag changes no existing rule, but it does, in the fail-closed direction". The find/rsync decision above now says so.
+  - Nit: "the check compares the merged file only with the base branch's copy. A merge that resets a run-branch record back to the default branch's copy of the same path passes. This only matters if a record path exists on both branches". A record's id names its plan, step and card, and the factory writes it only on the run branch, so the default branch holds the same path only after that run's pull request merged.
+- **Effect on plan**: none.
+- **Plan impact**: minor
+- **Revisit if**: a worker is seen evading the guardrail through a computed path, or the factory starts writing records on the default branch during a run.
+
+### Decision (Step 10) — The relay passes --log only for a log directory inside the checkout, retries without it, and names decide.mjs's own failure
+- **Encountered**: two residuals for Step 10. `decide.mjs` checks `--log` on every answer, so a `factory.log` that resolves outside the checkout makes even a plain `/decide` exit 2. A record that is a symlink or not JSON also makes it exit 2, with no JSON `reason`, so the relay's "Not recorded" comment said only "decide.mjs failed (exit 2)". The plan says the log is "checked as a plain relative path" but not what happens when it is not. In round 1, opus and haiku showed that a log running through a regular file (ENOTDIR) still failed every answer. Opus also showed that a worker-planted corrupt record would block the overrule itself, so the run would go on, on the agent's answer.
+- **Options**: A — the pin step drops a `factory.log` that is not a plain relative path (letters, digits, `.`, `_`, `-`, `/`; no absolute path; no `..`, `.` or `.git` segment), with a warning. The record step passes `--log` only when the resolved log is a plain path inside the checkout (the same characters), outside `.git`, and its nearest existing ancestor is a directory; otherwise it warns. It stages the plan and the record with `git --literal-pathspecs add`, because decide.mjs reports the record by its resolved path. When decide.mjs still exits 2 with `--log`, the step resets the checkout, records the answer again without `--log`, and the overrule comment names the failure. When decide.mjs fails with no reason in its JSON, the "Not recorded" comment quotes its first `decide: ` stderr line in a code span, backticks removed, clipped to 300 characters, with control characters made spaces, because V8's JSON error quotes the record's bytes. The step prints decide.mjs's stderr back to the job log with control bytes made spaces, `##[` broken and every line prefixed, so none of it reads as a workflow command (the runner also ends a line at a lone CR, and finds `##[` anywhere in one; the round-3 reviewer showed a prefix alone was not enough). B — fail the relay on a bad log or record; C — leave both residuals.
+- **Chosen**: A — a bad or hostile log or record costs only the record update, never a person's answer, and never the overrule. The comment tells three cases apart: a record that was not found, a record that could not be updated (naming why), and no log read. decide.mjs's stderr still reaches the job log, because the step prints it back. `overruleRelay.test.ts` covers the log cases (named, absent, climbing, a symlink out of the checkout, a symlink into `.git`, a path through a file, a log that is a file, a log resolving to a name git reads as pathspec magic), the retry on an unreadable record, a record whose bytes hold CRs, a mention and a link, and the named failure. In round 2, the returning reviewer found the pathspec and CR gaps.
+- **Effect on plan**: closes both Step 10 residuals. Without a factory section the relay behaves as before, plus one `--remove-label jig-overruled` call before each dispatch.
+- **Plan impact**: minor
+- **Revisit if**: config-check starts refusing such a `factory.log` (the Step 5 residual). The pin step's check could then go.
+
+### Decision (Step 10) — What the overrule comment says, and how the label is created
+- **Encountered**: the plan lists what the comment says but not its wording or format, nor how to "create the label when missing".
+- **Options**: A — one `--body-file` comment: the confirmation; "This overrules the <role> agent's <letter> on: `<question>`"; the missing-record line when `record` is null; the label line, or, when the label write failed, that the run will not stop by itself and what to do (add the label, or cancel the run in progress); the line on a step that already ran and on a run with no wave left; when questions remain, a line saying that answering the next one resumes the run and removes the label; and a fenced `gh workflow run anvil-graph.yml …` line for resuming by hand, after removing the label. The label is made with `gh label create … || true`, which fails harmlessly when it exists. B — several comments, or a `gh label list` read first.
+- **Chosen**: A — one comment per answer, like the relay's other paths. The resume line uses the plan's first wave with an unfinished step, or `<wave>` when none is left. The comment never starts with the blocked-report marker, so the relay never reads it as a question. `role` and `letter` come from the agent status, which `decide.mjs` parses as `[a-z-]` and `[A-Z]`.
+- **Effect on plan**: none — contained within Step 10. Step 12's README can quote the label and the resume line.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 10) — No design-review
+- **Encountered**: the step changes the text of a bot's issue comments.
+- **Options**: A — `code-review` only; B — `design-review` as well.
+- **Chosen**: A — jig has no UI. The only surface the step changes is CI comment text on an issue, which none of design-review's rules (states, CTA, forms, 360px, keyboard) apply to.
+- **Effect on plan**: none
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 10) — Review rounds
+- **Encountered**: the step holds a 🔴 file (`ci/decision-relay.yml`), so round 1 ran three `code-review` tiers, and each later round ran one `code-review` at its default model.
+- **Options**: n/a — this entry logs the rounds.
+- **Chosen**: four rounds. No blocker in any of them, and every should-fix was fixed and then answered "resolved" in the next round.
+  - **Round 1** (tree 574050b):
+    - opus: CHANGES_REQUESTED, 0 blockers, 2 should-fix. A log running through a file still failed every answer; a corrupt record blocked the overrule.
+    - sonnet: PASS, 0 blockers, 0 should-fix, 7 nits.
+    - haiku: CHANGES_REQUESTED, 0 blockers, 1 should-fix (the same log gap).
+    - All three should-fix items were fixed: an ancestor-is-directory check, and a retry without `--log`.
+  - **Round 2** (tree 00cb9a9): items resolved. 2 new should-fix: pathspec magic in the resolved record path, and CRs from V8's error escaping the comment's code span. Both fixed: a plain-path check on the resolved log, `git --literal-pathspecs add`, and control bytes made spaces.
+  - **Round 3** (tree 57b10ee): items resolved. 1 should-fix: the job-log echo of decide.mjs's stderr could still carry a workflow command through a lone CR or `##[`. Fixed with `print_err`, with a test shown to fail on the old echo.
+  - **Round 4** (tree 788de23): PASS, 0 blockers, 0 should-fix, 1 nit (below). This round is final.
+- **Effect on plan**: none — contained within Step 10.
+- **Plan impact**: minor
+- **Revisit if**: n/a
+
+### Decision (Step 10) — Review nits left as they are
+- **Encountered**: nits from the rounds that the final round did not fix.
+- **Options**: A — log them; B — change the code, which would need another round.
+- **Chosen**: A. None of them is a correctness or shipped-experience risk:
+  - Round-4 reviewer, "`actions/setup-node@v4` registers a `tsc` problem matcher … a planted record `x(1,1): error TS1:` produces … a fake error annotation on a relay run that succeeded". The record's author controls about two characters of it, and it can mask, stop or set nothing. A record under `factory.log` is a worker's write only until Step 5's integrate refusal lands.
+  - Round-1 sonnet, "`--remove-label … >/dev/null 2>&1 || true` is silent. A failed removal leaves a stale label that Step 11's publish will later read and stop on". Silence is deliberate: the call fails harmlessly on every project with no factory section, and publish's stop comment says to remove the label.
+  - Round-1 haiku, "answering a later open question after an overrule dispatches the run and removes the label without saying so". The overrule comment says so when questions remain.
+  - Round-1 sonnet and haiku, "the relay comment says the run 'stops before its next wave', but that stop is Step 11's job". Step 11 lands in the same run's pull request, so no release carries one without the other.
+  - Round-1 sonnet, "`cut -c 9-308` clips by bytes under GNU cut, so a multi-byte character can be split". gh replaces invalid UTF-8.
+  - Round-1 sonnet, "when questions remain, the confirmation appears twice". The plan says to post the blocked report exactly as today.
+  - Round-2 reviewer, "no case where the retry fails too". Both runs share the plan-read path that the "fails without a log" test covers.
+- **Effect on plan**: none
+- **Plan impact**: none
+- **Revisit if**: a project reports a stray annotation on a relay run, or a label that stayed after a person's answer.
+
+### Decision (Step 11) — The overrule step reads the verdict from `env:` to name the wave it stopped before
+- **Encountered**: the plan lists `GH_TOKEN`, `PLAN`, `BASE` and `WAVE` for the new publish step's `env:`, yet its comment names wave N on a retry and N+1 before the next wave, which needs integrate's verdict.
+- **Options**: A — add `VERDICT: ${{ needs.integrate.outputs.verdict }}` to the step's `env:`; B — read `.verdict` from `$RUNNER_TEMP/integrated/integrate.json`, as the retry dispatch reads `.retry`.
+- **Chosen**: A — the step's own `if:` already reads that output, so the comment cannot disagree with the gate, and `env:` keeps `${{` out of the `run:` script as every other publish step does. A missing or odd file (B) would need its own failure path.
+- **Effect on plan**: none — contained within Step 11; `overruleGraph.test.ts` pins the five `env:` keys.
+- **Plan impact**: minor
+- **Revisit if**: integrate's verdict output is renamed.
+
+### Decision (Step 11) — publish's label read also fails closed on an unreadable answer, a non-numeric issue or a non-numeric wave
+- **Encountered**: the plan names a failed `gh` read and a failing or silent `report.mjs` as the fail-closed cases; `gh` could also exit 0 with something other than `true` or `false`, `report.mjs` could print JSON whose issue is not a number, and the wave is a workflow input.
+- **Options**: A — treat each as the plan's failed read (`overruled=true`, an error, exit 1, labels untouched); B — treat them as no label and dispatch.
+- **Chosen**: A — the plan fails closed on every read it names, and a dispatch on an unread label is the one outcome the step exists to prevent. The wave is checked as digits and read base-10 before the comment, so no step exits non-zero after the comment is posted.
+- **Effect on plan**: none — contained within Step 11.
+- **Plan impact**: minor
+- **Revisit if**: n/a
+
+### Decision (Step 11) — `report.test.ts`'s count of the graph's `report.mjs` calls now counts publish's
+- **Encountered**: `__tests__/report.test.ts` ("is passed the base by … report runs") counts the raw template's lines that call the pinned `report.mjs` and expected two; the overrule step's read, which the plan requires to go through `report.mjs --trusted-ref`, is a third. The file is not in Step 11's **Files**.
+- **Options**: A — update the pin to three calls, each of the first two passing `--trusted-ref "refs/remotes/origin/$BASE"`; B — write the call so the test's line filter misses it.
+- **Chosen**: A — the test's intent (every read of the issue comes from the trusted base) holds and is now checked for the new call too; B would hide a call from the check that exists to cover it.
+- **Effect on plan**: none — Step 10 edits the relay pins of the same file at a different place.
+- **Plan impact**: minor
+- **Revisit if**: n/a
+
+### Decision (Step 11) — publish reads the label through the REST labels endpoint, in any case
+- **Encountered**: round 1 found that `.name == "jig-overruled"` misses a label GitHub matched case-insensitively (an existing `Jig-Overruled` that the relay's `--add-label` reuses), so the run would dispatch; and that `gh issue view` has no precedent under a token without `pull-requests`, which publish lacks (the DoD pins its permissions to `actions,contents,issues`).
+- **Options**: A — `gh api "repos/$GITHUB_REPOSITORY/issues/$issue/labels?per_page=100" --jq 'any(.[]; (.name | ascii_downcase) == "jig-overruled")'`; B — keep `gh issue view --json labels` with an exact match.
+- **Chosen**: A — the REST labels endpoint needs only `issues` access, as the relay's own `gh api …/issues/$ISSUE/comments` read does, and a case-insensitive match is how GitHub itself treats label names. The comment and the removal stay `gh issue comment` and `gh issue edit`, which the relay already runs under the same permissions.
+- **Effect on plan**: none — contained within Step 11. Step 9's label check has the same case question (see the residual for Step 9).
+- **Plan impact**: minor
+- **Revisit if**: A2 shows the REST read refused under publish's token.
+
+### Decision (Step 11) — The stop comment warns that re-running publish dispatches the wave
+- **Encountered**: round 1 (code-review, haiku) should-fix: "the overrule step removes jig-overruled and exits 0, so the stop is one-shot: a re-run of the publish job reads no label and then dispatches wave N+1 or the retry".
+- **Options**: A — keep decision 8's removal and say in the comment that re-running the publish job dispatches that wave, as resuming by hand does; B — leave the label on until a person resumes, which reverses decision 8 and the step's spec.
+- **Chosen**: A — re-running a job is a person's deliberate act, the same go-ahead as resuming by hand; the plan removes the label so that a later run of the same plan is not stopped by a stale label. The comment now names the re-run.
+- **Effect on plan**: none — contained within Step 11.
+- **Plan impact**: minor
+- **Revisit if**: R2b automates re-runs of failed or stopped jobs.
+
+### Decision (Step 11) — Review should-fix items logged, not fixed
+- **Encountered**: round 1 should-fix and nit items left as they are.
+- **Options**: A — log each with its reviewer; B — change the step beyond its spec.
+- **Chosen**: A, for each:
+  - code-review (sonnet): "A fail-closed stop skips the integrated branch's grade dispatch … A transient `gh issue view` failure … turns an automatic retry into a human-facing stop … retry the `gh issue view` up to three times". The plan fails closed on a failed read by design; a stop on a transient read costs one `/decide` or manual dispatch, a missed overrule costs a wave on an overruled answer.
+  - code-review (haiku): "`Mark the wave retried (after its dispatch succeeded)` … still runs on an overruled retry whose dispatch was skipped on purpose … the name is now false". The plan keeps that step as it is (decision 8), and its name is pinned across several suites.
+  - code-review (haiku): "`:739` `-f wave=\"$((WAVE + 1))\"` … Bash evaluates arithmetic on the unvalidated `workflow_dispatch` input". Pre-existing, outside this step; the plan job checks the wave input against `^[1-9][0-9]*$` before publish runs.
+  - code-review (haiku): "a label applied in the gap [between the read and the dispatch] does not stop that dispatch". Accepted by the plan ("The label's window" under Open risks).
+- **Effect on plan**: none
+- **Plan impact**: minor
+- **Revisit if**: a stop on a transient label read is seen in practice.
+
+### Decision (Step 11) — Review rounds
+- **Encountered**: Step 11 touches a 🔴 file (`ci/anvil-graph.yml`), so round 1 ran three `code-review` tiers and later rounds one `code-review` at its default model.
+- **Options**: A — stop at the first clean round with every risky should-fix fixed; B — keep reviewing the logged carry-overs.
+- **Chosen**: A. Round 1, tree `11a20c9`: code-review opus PASS (0 blockers, 0 should-fix, 3 nits), sonnet PASS (0 blockers, 0 should-fix, 3 minor gaps), haiku CHANGES_REQUESTED (0 blockers, 1 should-fix: the one-shot stop on a publish re-run; plus nits). Fixed: the re-run warning in the comment, the REST and case-insensitive label read, the output written once, and the tests. Round 2, tree `f1a3156`: code-review (default model) CHANGES_REQUESTED, 0 blockers, every round-1 item "resolved", and 4 should-fix that are the carry-overs logged above, none new.
+- **Effect on plan**: none
+- **Plan impact**: none
+- **Revisit if**: n/a
