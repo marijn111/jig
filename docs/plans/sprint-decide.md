@@ -1125,6 +1125,8 @@ Claude Code 2.1.293 and 2.1.309.
 
 - **(Step 4)** Three review rounds each found a new spelling that hides a word the delegability check refuses (a look-alike character, then 're-try', then 'b-y-hand'), so review stopped as not converging. This branch now also reads the 'by hand', 'pull request' and plan-edit rules on an option's letters alone; checks pass, but no review has seen it, and it refuses innocent options like "update the explanation". Keep it? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep it, and re-run Step 4 from this branch so a fresh review round checks it; B — drop the letters-only reading, leave split spellings to the reviewer agents as the plan's risk "An out-of-reach option the lists miss" accepts, and re-run Step 4 from this branch · default: A · consequence: Step 4 stays unfinished, so Steps 6, 7, 8, 9 and 12, which depend on it, wait · kind: question · status: open
 
+- **(Step 3)** After wave 2 was integrated, DoD line 385 is RED (spec: `npx vitest run --config vitest.config.mjs __tests__/roleCharters.test.ts`; got: exit 1: ⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯). · options: A — fix it on anvil/sprint-decide, then dispatch the next wave; B — revert the merge that broke it and the stamp commit after it on anvil/sprint-decide, then re-dispatch wave 2 · default: A · consequence: the run stops after wave 2 until the line is green · kind: dod-red · status: open
+
 ## Residuals
 None yet. A session appends `- **(→ Step N)** <carry-forward and why>` here.
 
