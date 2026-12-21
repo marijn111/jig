@@ -5,7 +5,9 @@ name: decision-relay
 # branch's jig/bin, which is where this workflow runs from). Then either the next open question is posted, or
 # anvil-graph.yml is dispatched again from the decided step's wave. The plan, branch and dispatch inputs come from
 # the newest blocked report github-actions[bot] posted on the issue, never from the comment. Pushes made with
-# GITHUB_TOKEN start no workflow, so the dispatch is explicit.
+# GITHUB_TOKEN start no workflow, so the dispatch is explicit. An answer that overrules an agent's labels the issue
+# `jig-overruled`, marks the card's decision record (under the default branch's `factory.log`) overruled, and never
+# dispatches: the graph stops before its next wave while the label is on, and a person's ordinary answer removes it.
 
 on:
   issue_comment:
@@ -41,11 +43,18 @@ jobs:
           node-version: "{{config.ci.nodeVersion}}"
 
       - name: Pin jig/bin
+        id: pin
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/pin"
           git archive "$GITHUB_SHA" jig/bin | tar -x -C "$RUNNER_TEMP/pin"
           [[ -f "$RUNNER_TEMP/pin/jig/bin/decide.mjs" ]] || { echo "::error::the default branch carries no jig/bin/decide.mjs"; exit 1; }
+          log="$(git show "$GITHUB_SHA:jig.config.json" 2>/dev/null | jq -r '.factory.log // empty' 2>/dev/null || true)"
+          if [[ -n "$log" ]] && ! [[ "$log" =~ ^[A-Za-z0-9._/-]+$ && "$log" != /* && "/$log/" != */../* && "/$log/" != */./* && "/$log/" != */.git/* ]]; then
+            echo "::warning::the default branch's factory.log is not a plain relative path, so an overrule updates no decision record"
+            log=""
+          fi
+          echo "log=$log" >> "$GITHUB_OUTPUT"
 
       - name: Find the blocked report this answers
         id: blocked
@@ -114,6 +123,7 @@ jobs:
           ACTOR: ${{ github.event.comment.user.login }}
           PLAN: ${{ steps.blocked.outputs.plan }}
           BRANCH: ${{ steps.blocked.outputs.branch }}
+          LOG: ${{ steps.pin.outputs.log }}
         run: |
           set -euo pipefail
           git config user.name "anvil-loop[bot]"
@@ -121,16 +131,53 @@ jobs:
           git fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
           git -c core.hooksPath=/dev/null checkout -q -B "$BRANCH" "refs/remotes/origin/$BRANCH"
           printf '%s\n' "$BODY" > "$RUNNER_TEMP/comment.txt"
+          log_args=()
+          if [[ -n "${LOG:-}" ]]; then
+            # decide.mjs fails every answer, not only an overrule, when --log resolves outside the checkout or runs
+            # through a file, and reports the record by its resolved path, which the commit stages. So the log must
+            # resolve to a plain path inside the checkout, outside .git, under an existing directory.
+            root="$(realpath -m -- .)"
+            full="$(realpath -m -- "$LOG" 2>/dev/null || true)"
+            inside="${full#"$root"/}"
+            probe="$full"
+            while [[ -n "$probe" && ! -e "$probe" ]]; do probe="$(dirname -- "$probe")"; done
+            if [[ "$full" == "$root/"* && "$inside" =~ ^[A-Za-z0-9._/-]+$ && "/$inside/" != */.git/* && -d "$probe" ]]; then
+              log_args=(--log "$LOG")
+            else
+              echo "::warning::factory.log does not resolve to a plain directory inside the checkout of $BRANCH, so an overrule updates no decision record"
+            fi
+          fi
+          failed_line() { grep -m 1 '^decide: ' "$RUNNER_TEMP/decide.err" | LC_ALL=C tr '\000-\011\013-\037\177' ' ' | cut -c 9-308 | tr -d '`' || true; }
+          # The error can quote a record's bytes. Flattened, prefixed and with `##[` broken, no line of it reads as a
+          # workflow command: the runner also ends a line at a lone CR, and finds `##[` anywhere in one.
+          print_err() { LC_ALL=C tr '\000-\011\013-\037\177' ' ' < "$RUNNER_TEMP/decide.err" | sed -e 's/##\[/# #[/g' -e 's/^/| /' >&2; }
           rc=0
-          node "$RUNNER_TEMP/pin/jig/bin/decide.mjs" --plan "$PLAN" --comment "$RUNNER_TEMP/comment.txt" --by "$ACTOR" > "$RUNNER_TEMP/decided.json" || rc=$?
+          node "$RUNNER_TEMP/pin/jig/bin/decide.mjs" --plan "$PLAN" --comment "$RUNNER_TEMP/comment.txt" --by "$ACTOR" "${log_args[@]}" > "$RUNNER_TEMP/decided.json" 2> "$RUNNER_TEMP/decide.err" || rc=$?
+          print_err
+          if (( rc == 2 && ${#log_args[@]} > 0 )); then
+            # A record decide.mjs cannot read or write must not cost the person's answer: record it without the log.
+            failure="$(failed_line)"
+            printf '%s\n' "${failure:-decide.mjs failed (exit 2)}" > "$RUNNER_TEMP/log-failure.txt"
+            echo "::warning::decide.mjs failed with --log $LOG, so the answer is recorded without updating a decision record"
+            git -c core.hooksPath=/dev/null reset -q --hard
+            rc=0
+            node "$RUNNER_TEMP/pin/jig/bin/decide.mjs" --plan "$PLAN" --comment "$RUNNER_TEMP/comment.txt" --by "$ACTOR" > "$RUNNER_TEMP/decided.json" 2> "$RUNNER_TEMP/decide.err" || rc=$?
+            print_err
+          fi
           if (( rc != 0 )); then
             reason="$(jq -r '.reason // empty' "$RUNNER_TEMP/decided.json" 2>/dev/null || true)"
-            gh issue comment "$ISSUE" --body "Not recorded: ${reason:-decide.mjs failed (exit $rc)}." >/dev/null
+            if [[ -z "$reason" ]]; then
+              failure="$(failed_line)"
+              reason="decide.mjs failed (exit $rc)${failure:+: \`$failure\`}"
+            fi
+            gh issue comment "$ISSUE" --body "Not recorded: ${reason}." >/dev/null
             exit 1
           fi
           step="$(jq -r '.step' "$RUNNER_TEMP/decided.json")"
           option="$(jq -r '.option' "$RUNNER_TEMP/decided.json")"
-          git add -- "$PLAN"
+          record="$(jq -r '.record // empty' "$RUNNER_TEMP/decided.json")"
+          git --literal-pathspecs add -- "$PLAN"
+          [[ -z "$record" ]] || git --literal-pathspecs add -- "$record"
           slug="$(basename "$PLAN")"
           git -c core.hooksPath=/dev/null commit -q -m "decide(${slug%.[mM][dD]}): Step $step, option $option"
           git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH" || {
@@ -141,6 +188,7 @@ jobs:
             echo "step=$step"
             echo "wave=$(jq -r '.wave // empty' "$RUNNER_TEMP/decided.json")"
             echo "remaining=$(jq -r '.remaining' "$RUNNER_TEMP/decided.json")"
+            echo "overruled=$(jq -r '.overruled == true' "$RUNNER_TEMP/decided.json")"
           } >> "$GITHUB_OUTPUT"
 
       - name: Ask the next question, or dispatch the run again
@@ -148,17 +196,60 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ github.event.issue.number }}
           PLAN: ${{ steps.blocked.outputs.plan }}
+          BRANCH: ${{ steps.blocked.outputs.branch }}
           BASE: ${{ steps.blocked.outputs.base }}
           WORKERS: ${{ steps.blocked.outputs.workers }}
           MAX_PARALLEL: ${{ steps.blocked.outputs.max_parallel }}
           STEP: ${{ steps.decide.outputs.step }}
           WAVE: ${{ steps.decide.outputs.wave }}
           REMAINING: ${{ steps.decide.outputs.remaining }}
+          OVERRULED: ${{ steps.decide.outputs.overruled }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           recorded="$(jq -r '.confirmation // empty' "$RUNNER_TEMP/decided.json" 2>/dev/null || true)"
           [[ -n "$recorded" ]] || recorded="Recorded for Step $STEP."
+          if [[ "$OVERRULED" == true ]]; then
+            gh label create jig-overruled --color B60205 --description "A person overruled an agent's answer: the run stops before its next wave" >/dev/null 2>&1 || true
+            labelled=true
+            gh issue edit "$ISSUE" --add-label jig-overruled >/dev/null || {
+              labelled=false
+              echo "::warning::the jig-overruled label could not be added to issue #$ISSUE, so the run will not stop by itself"
+            }
+            role="$(jq -r '.overrules.role // empty' "$RUNNER_TEMP/decided.json")"
+            letter="$(jq -r '.overrules.letter // empty' "$RUNNER_TEMP/decided.json")"
+            question="$(jq -r '.overrules.question // empty' "$RUNNER_TEMP/decided.json" | tr -d '`')"
+            record="$(jq -r '.record // empty' "$RUNNER_TEMP/decided.json")"
+            if [[ "$(jq -r 'has("record")' "$RUNNER_TEMP/decided.json")" == true ]]; then
+              no_record="No decision record was found to update"
+            elif [[ -s "$RUNNER_TEMP/log-failure.txt" ]]; then
+              no_record="The decision record could not be updated (\`$(head -n 1 "$RUNNER_TEMP/log-failure.txt")\`)"
+            else
+              no_record="No decision log was read (none is configured, or the relay run's log says why it was skipped)"
+            fi
+            wave="$WAVE"
+            [[ "$wave" =~ ^[1-9][0-9]*$ ]] || wave="<wave>"
+            {
+              printf '%s\n\n' "$recorded"
+              if [[ "$question" =~ [^[:space:]] ]]; then
+                printf "This overrules the %s agent's %s on: \`%s\`\n\n" "${role:-factory}" "${letter:-answer}" "$question"
+              else
+                printf "This overrules the %s agent's %s on Step %s.\n\n" "${role:-factory}" "${letter:-answer}" "$STEP"
+              fi
+              [[ -n "$record" ]] || printf '%s\n\n' "$no_record, so the decision log still shows the agent's answer standing."
+              if [[ "$labelled" == true ]]; then
+                printf '%s\n\n' "This issue is labelled \`jig-overruled\`, so the run stops before its next wave, and this answer dispatches nothing."
+              else
+                printf '%s\n\n' "The \`jig-overruled\` label could not be added, so the run will not stop by itself: add the label to this issue, or cancel the run in progress, before its next wave starts. This answer dispatches nothing."
+              fi
+              printf '%s\n\n' "A step that already ran on the agent's answer stays done: to run it again, remove its \`✅ DONE\` stamp from \`$PLAN\` on \`$BRANCH\` and dispatch its wave again. If the run had no wave left, its pull request rests on the overruled answer, and the label, while it stays, stops the next run of this plan at its first wave boundary."
+              [[ "$REMAINING" == 0 ]] || printf '%s\n\n' "Answering the remaining open questions resumes the run and removes the label, so remove any stamp first."
+              printf '%s\n\n' "To resume by hand, remove the \`jig-overruled\` label, then dispatch the first wave with an unfinished step (recount it after removing a stamp):"
+              printf '%s\n' '```' "gh workflow run anvil-graph.yml -f plan=$PLAN -f base=$BASE -f wave=$wave -f workers=$WORKERS -f max_parallel=$MAX_PARALLEL" '```' ''
+              printf '%s\n' "[relay run]($RUN_URL)"
+            } > "$RUNNER_TEMP/overruled.md"
+            gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/overruled.md" >/dev/null
+          fi
           if [[ "$REMAINING" != 0 ]]; then
             node "$RUNNER_TEMP/pin/jig/bin/report.mjs" --plan "$PLAN" --blocked --base "$BASE" --workers "$WORKERS" \
               --max-parallel "$MAX_PARALLEL" --run-url "$RUN_URL" --out "$RUNNER_TEMP/body.md" --format=verdict || {
@@ -170,10 +261,12 @@ jobs:
             gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/body.md" >/dev/null
             exit 0
           fi
+          [[ "$OVERRULED" != true ]] || exit 0
           if [[ ! "$WAVE" =~ ^[1-9][0-9]*$ ]]; then
             gh issue comment "$ISSUE" --body "Recorded for Step $STEP, but the plan's waves could not be computed, so the run was not dispatched again. Dispatch anvil-graph.yml by hand." >/dev/null
             exit 1
           fi
+          gh issue edit "$ISSUE" --remove-label jig-overruled >/dev/null 2>&1 || true
           gh workflow run anvil-graph.yml -f plan="$PLAN" -f base="$BASE" -f wave="$WAVE" -f workers="$WORKERS" -f max_parallel="$MAX_PARALLEL" || {
             gh issue comment "$ISSUE" --body "Recorded for Step $STEP, but dispatching wave $WAVE failed ([relay run]($RUN_URL)). Dispatch anvil-graph.yml by hand with plan \`$PLAN\` and wave $WAVE." >/dev/null
             exit 1

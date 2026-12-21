@@ -937,7 +937,9 @@ describe("decision-relay workflow", () => {
     expect(job.concurrency).toEqual({ group: "decision-relay-${{ github.event.issue.number }}", "cancel-in-progress": false, queue: "max" });
     const last = job.steps.at(-1)?.run ?? "";
     expect(last).toContain('gh workflow run anvil-graph.yml -f plan="$PLAN" -f base="$BASE" -f wave="$WAVE"');
-    expect(stepRun("Record the decision on the integration branch")).toContain('node "$RUNNER_TEMP/pin/jig/bin/decide.mjs" --plan "$PLAN" --comment "$RUNNER_TEMP/comment.txt"');
+    expect(stepRun("Record the decision on the integration branch")).toContain('node "$RUNNER_TEMP/pin/jig/bin/decide.mjs" --plan "$PLAN" --comment "$RUNNER_TEMP/comment.txt" --by "$ACTOR" "${log_args[@]}"');
+    expect(stepRun("Pin jig/bin")).toContain(`git show "$GITHUB_SHA:jig.config.json" 2>/dev/null | jq -r '.factory.log // empty'`);
+    expect(last).toContain("gh issue edit \"$ISSUE\" --add-label jig-overruled");
     for (const s of job.steps) if (s.run) expect(s.run).not.toMatch(/\$\{\{/);
   });
 
@@ -954,7 +956,8 @@ describe("decision-relay workflow", () => {
     const record = runScript(stepRun("Record the decision on the integration branch"), r.work, { ...base, BODY: said, PLAN: o.plan, BRANCH: o.branch });
     if (record.status !== 0) return { r, find, record };
     const d = outputs();
-    const next = runScript(stepRun("Ask the next question, or dispatch the run again"), r.work, { ...base, PLAN: o.plan, BASE: o.base, WORKERS: o.workers, MAX_PARALLEL: o.max_parallel, STEP: d.step, WAVE: d.wave, REMAINING: d.remaining, RUN_URL });
+    expect(d.overruled).toBe("false");
+    const next = runScript(stepRun("Ask the next question, or dispatch the run again"), r.work, { ...base, PLAN: o.plan, BRANCH: o.branch, BASE: o.base, WORKERS: o.workers, MAX_PARALLEL: o.max_parallel, STEP: d.step, WAVE: d.wave, REMAINING: d.remaining, OVERRULED: d.overruled, RUN_URL });
     return { r, find, record, next };
   }
   const MARKER = "<!-- jig:blocked plan=docs/plans/fix.md branch=anvil/fix base=dev workers=actions max_parallel=3 -->";
@@ -976,6 +979,7 @@ describe("decision-relay workflow", () => {
     expect(git(r.origin, ["log", "-1", "--format=%s", "anvil/fix"])).toBe("decide(fix): Step 2, option B");
     expect(log(r).slice(0, 2)).toEqual(["api repos/o/r/collaborators/octocat/permission --jq .permission", expect.stringMatching(/^api repos\/o\/r\/issues\/42\/comments --paginate --jq /)]);
     expect(gh(r)).toEqual([
+      "issue edit 42 --remove-label jig-overruled",
       "workflow run anvil-graph.yml -f plan=docs/plans/fix.md -f base=dev -f wave=2 -f workers=actions -f max_parallel=3",
       "issue edit 42 --remove-label needs-decision",
       `issue comment 42 --body Recorded B for Step 2, with your note: \`\`\` use the warm one \`\`\`. Wave 2 of \`docs/plans/fix.md\` is dispatched again ([relay run](${RUN_URL})).`,
@@ -1052,6 +1056,7 @@ describe("decision-relay workflow", () => {
     const { r, next } = relay([comment(BOT, MARKER)], "/decide 2 A", { GH_DISPATCH_FAIL: "1" });
     expect(next?.status).toBe(1);
     expect(gh(r)).toEqual([
+      "issue edit 42 --remove-label jig-overruled",
       "workflow run anvil-graph.yml -f plan=docs/plans/fix.md -f base=dev -f wave=2 -f workers=actions -f max_parallel=3",
       `issue comment 42 --body Recorded for Step 2, but dispatching wave 2 failed ([relay run](${RUN_URL})). Dispatch anvil-graph.yml by hand with plan \`docs/plans/fix.md\` and wave 2.`,
     ]);
