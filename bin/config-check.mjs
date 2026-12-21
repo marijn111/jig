@@ -456,6 +456,26 @@ export function missingProgram(cmd, { root, env = process.env, bins = null }) {
   return onPath(prog, env) ? null : `${prog} is not on PATH`;
 }
 
+const FACTORY_LOG_REFUSED = /^(?:\.git|\.github|\.jig|jig|\.claude|\.anvil-runs)(?:\/|$)/i;
+
+/**
+ * Why `log` cannot be `factory.log`, or null. integrate refuses a step branch that changes anything under it, so it
+ * may not hold, or sit inside, git, CI, jig or agent state, the plans or the memory directory that steps change.
+ */
+export function factoryLogProblem(log, config) {
+  if (FACTORY_LOG_REFUSED.test(log)) return `${log} is inside git, CI, jig or agent state (.git, .github, .jig, jig, .claude, .anvil-runs)`;
+  const own = log.toLowerCase();
+  for (const key of ["plan.dir", "memory.dir"]) {
+    const dir = configValue(config, key);
+    if (typeof dir !== "string") continue;
+    const other = path.posix.normalize(dir).replace(/\/+$/, "").toLowerCase();
+    if (own === other || own.startsWith(`${other}/`) || other.startsWith(`${own}/`) || other === ".") {
+      return `${log} overlaps ${key} (${dir}): integrate refuses a step branch that changes anything under factory.log, and steps change what ${key} holds`;
+    }
+  }
+  return null;
+}
+
 /** A path with no `.` or `..` segment, no `./` prefix, no doubled slash and no trailing slash (templates append `/…`). */
 export function isNormal(value) {
   return value !== "." && path.posix.normalize(value) === value && !value.endsWith("/");
@@ -534,6 +554,7 @@ function checkValue(a, value, ctx) {
       else if (a.type === "dir" && !isDir(root, value.replace(/\/+$/, ""))) out.push(`${value} is not a directory`);
       else if (a.type === "outputDir" && RESERVED_OUTPUT.test(path.posix.normalize(value))) out.push(`${value} is inside .claude/, .jig/ or jig/, or is the root`);
       else if (a.key === "memory.dir" && MEMORY_DIR_REFUSED.test(value)) out.push(`${value} covers git, CI, jig or agent-instruction paths, which the merges never union`);
+      else if (a.key === "factory.log" && factoryLogProblem(value, ctx.config)) out.push(factoryLogProblem(value, ctx.config));
       break;
     case "secretNames":
       if (!Array.isArray(value)) out.push("must be a list of repository secret names (`[]` for none)");
