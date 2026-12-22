@@ -157,7 +157,7 @@ describe("sync renders the roles only for a factory", () => {
     const config: Json = JSON.parse(readFileSync(join(root, "jig.config.json"), "utf8"));
     delete config.factory;
     writeFileSync(join(root, "jig.config.json"), JSON.stringify(config, null, 2));
-    expect(drift(root)).toEqual([".jig/sync-manifest.json"]);
+    expect(drift(root)).toEqual([".github/workflows/anvil-graph.yml", ".jig/sync-manifest.json"]);
     expect(sync(root).kept).toEqual(ROLES.map(r => `.jig/roles/${r}.md`));
     for (const role of ROLES) expect(existsSync(join(root, `.jig/roles/${role}.md`)), role).toBe(true);
     expect(drift(root)).toEqual([]);
