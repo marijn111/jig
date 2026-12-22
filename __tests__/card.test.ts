@@ -128,6 +128,13 @@ describe("branchLocal and handsOrWait", () => {
     expect(behind("keep the plan as it is")).toEqual(["A"]);
   });
 
+  it("reads an edit and its plan as words, not as the text's letters run together", () => {
+    for (const s of ["update the explanation", "change the explanation", "rewrite the explanation", "keep the parser and update the explanation"]) {
+      expect(handsOrWait(s), s).toBe(false);
+    }
+    expect(behind("update the explanation")).toEqual(["A"]);
+  });
+
   it("refuses an option holding an invisible character or a letter, digit or symbol outside ASCII", () => {
     for (const s of ["mer\u200bge it", "mer\u00adge it", "ｍｅｒｇｅ it", "keep the naïve parser", "m\u0435rge it", "then\u200bpush to\u200bmain", "the\u00addeploy it", "andｍｅｒｇｅ it", "fix it\u200bby\u200bhand", "edit\u200bthe\u200bplan", "\u{1F1F2}\u{1F1EA}\u{1F1F7}\u{1F1EC}\u{1F1EA} it", "keep it \u{1F534}"]) {
       expect(handsOrWait(s), s).toBe(true);
@@ -136,7 +143,7 @@ describe("branchLocal and handsOrWait", () => {
   });
 
   it("reads a stem split by punctuation inside a word", () => {
-    for (const s of ["re-try it", "re-start the job", "re-base it", "re-set it", "de-ploy it", "de.ploy it", "mer_ge it", "re\u2010try it", "re-write the plan", "up-date the plan", "e-dit the plan", "edit the pl-an", "de-lete anvil/x-s1", "do it b-y hand", "open a pu-ll request", "open a P-R", "mer\u200age it", "mer\u00a0ge it", "mer\u3000ge it", "do it b-y-hand", "open a pu-ll-request", "re-write-the-plan", "up-date-the-plan", "e-dit-the-p-lan", "delete anvil\uff0fx-s1", "delete anvil\\x-s1"]) {
+    for (const s of ["re-try it", "re-start the job", "re-base it", "re-set it", "de-ploy it", "de.ploy it", "mer_ge it", "re\u2010try it", "re-write the plan", "up-date the plan", "e-dit the plan", "edit the pl-an", "de-lete anvil/x-s1", "do it b-y hand", "open a pu-ll request", "open a P-R", "mer\u200age it", "mer\u00a0ge it", "mer\u3000ge it", "delete anvil\uff0fx-s1", "delete anvil\\x-s1"]) {
       expect(handsOrWait(s), s).toBe(true);
       expect(behind(s), s).toEqual([]);
     }
@@ -220,6 +227,7 @@ describe("classify", () => {
   it("sends a linked, a referred and a capped card to a person, in that order", () => {
     expect(classify(card({ see: "docs/r/README.md" }), RULES, { referred: true, agentAnswers: 2 })).toMatchObject({ class: "linked", delegable: false });
     expect(cls(card({ see: "" }))).toBe("linked");
+    expect(cls(card({ kind: "infra", paths: "outreach/x.md" as unknown as string[], options: opts("re-dispatch wave 2") }))).toBe("outreach");
     expect(classify(card(), RULES, { referred: true, agentAnswers: 2 })).toMatchObject({ class: "referred", delegable: false });
     expect(classify(card(), RULES, { agentAnswers: 2 })).toMatchObject({ class: "capped", delegable: false });
     expect(classify(card(), RULES, { agentAnswers: 1 })).toMatchObject({ class: "question", delegable: true });
@@ -294,6 +302,15 @@ describe("cardsFromPlan", () => {
     expect(new Set(cards.map(c => c.id)).size).toBe(3);
     expect(cards[2].see).toBe("docs/r/README.md");
     expect(cards.map(c => classify(c, RULES).class)).toEqual(["question", "question", "linked"]);
+  });
+
+  it("reads a see: written anywhere in the entry as a link", () => {
+    const fields = ["options: A — keep it; B — drop it", "default: A", "consequence: the run waits", "kind: question"];
+    const entries = [0, 1, 2, 3].map(at => `- **(Step 2)** Which doc? · ${[...fields.slice(0, at), "see: docs/r/README.md", ...fields.slice(at)].join(" · ")} · status: open`);
+    entries.push("- **(Step 2)** Which doc? · options: A — keep it; B — drop it · default: A · consequence: the run waits\n  · See:  docs/r/README.md · kind: question · status: open");
+    const cards = cardsFromPlan(plan(entries), { plan: PLAN });
+    expect(cards.length).toBe(5);
+    for (const c of cards) expect([c.see, classify(c, RULES).class], JSON.stringify(c)).toEqual(["docs/r/README.md", "linked"]);
   });
 
   it("reads a conflict entry's bare paths, so a never-delegated path wins", () => {
@@ -395,6 +412,11 @@ describe("card.mjs CLI", () => {
     for (const log of ["", ".", root, "docs/.."]) expect(run(["--plan", PLAN, "--root", root, "--log", log]).code, log).toBe(2);
   });
 
+  it("applies the config's never-delegated rules", () => {
+    const root = project(plan([worker(2, "Should `outreach/list.md` stay?", ["A — keep it"]), worker(2, "Which invoice form?", ["A — keep the parser strict"])]));
+    expect(JSON.parse(run(["--plan", PLAN, "--root", root]).out).cards.map((c: Json) => [c.class, c.delegable])).toEqual([["outreach", false], ["money", false]]);
+  });
+
   it("caps a step at two agent answers", () => {
     const root = project(plan([worker(2, "Which form?", ["A — keep the parser strict"])], ["### Decision (Step 2) — Agent (pm): A", "### Decision (Step 2) — Agent (po-review): B"]));
     expect(JSON.parse(run(["--plan", PLAN, "--root", root]).out).cards[0]).toMatchObject({ class: "capped", delegable: false, agent_answers: 2 });
@@ -415,7 +437,7 @@ describe("card.mjs CLI", () => {
 
   it("exits 2 on a usage, read or config error", () => {
     const root = project(TEXT);
-    for (const argv of [[], ["--plan"], ["--plan", PLAN, "--format=verdict"], ["--plan", PLAN, "--bogus", "x"]]) {
+    for (const argv of [[], ["--plan"], ["--plan", PLAN, "--format=verdict"], ["--plan", PLAN, "--bogus", "x"], ["--plan", PLAN, "--log", "--format=json"], ["--plan", "--root", root]]) {
       const res = run(argv);
       expect(res.code, argv.join(" ")).toBe(2);
       expect(res.err).toMatch(/^card: /);

@@ -51,8 +51,6 @@ const STEMS = [...PERSON_OR_WAIT, ...OUTSIDE_BRANCH];
 const WORDS = new Set(["pr", "prs", "prod", "main", "dev"]);
 const PHRASES = [["by", "hand"], ["pull", "request"], ["pull", "requests"]];
 const PLAN_EDITS = ["edit", "chang", "amend", "rewrit", "rewrot", "updat"];
-/** The phrase and plan-edit rules read on the text's letters alone, so no punctuation between or inside words hides them. */
-const FLAT_RULES = [/byhand/, /pullrequest/, new RegExp(`(?:${PLAN_EDITS.join("|")})[a-z]*plan`)];
 const PATH_RUN = /[A-Za-z0-9._/-]+/g;
 /** A character the rules cannot read: an invisible one, or a letter, mark, digit, symbol or space outside ASCII. */
 const UNREADABLE = /[\p{Cf}\p{DI}]|(?![\x00-\x7f])[\p{L}\p{M}\p{N}\p{S}\p{Z}]/u;
@@ -110,9 +108,7 @@ function listsAny(text) {
  */
 export function handsOrWait(optionText) {
   const text = String(optionText ?? "");
-  if (!plain(text) || [text, ...joined(text)].some(listsAny)) return true;
-  const flat = text.toLowerCase().replace(/[^a-z]+/g, "");
-  return FLAT_RULES.some(re => re.test(flat));
+  return !plain(text) || [text, ...joined(text)].some(listsAny);
 }
 
 /** Whether the option is a plain dispatch of a wave or the run, with nothing `handsOrWait` reads. */
@@ -153,7 +149,7 @@ const verdict = (cls, delegable, reason) => ({ class: cls, delegable, reason });
 
 /** `{ class, delegable, reason }` for a card under the factory's rules (`{ neverDelegate, delegable, uiPaths }`). */
 export function classify(card, rules, { agentAnswers = 0, referred = false } = {}) {
-  const paths = Array.isArray(card?.paths) ? card.paths.map(String) : [];
+  const paths = card?.paths == null ? [] : (Array.isArray(card.paths) ? card.paths : [card.paths]).map(String);
   const texts = [card?.question, ...(Array.isArray(card?.options) ? card.options.map(o => o?.text) : []), card?.consequence].filter(t => t != null).map(String);
   const read = unique(texts.flatMap(t => [t, folded(t)]).flatMap(t => [t, ...joined(t)]));
   for (const rule of rules?.neverDelegate ?? []) {
@@ -185,14 +181,20 @@ function stepFiles(fieldText) {
   return unique([...filePaths(fieldText), ...skipped].flatMap(pathForms));
 }
 
+/** The link of a `see:` field anywhere in the entry's lines; the parser reads one only after `kind:` or `consequence:`. */
+function strayLink(lines, e) {
+  const m = /·\s*see\s*:\s*([^·]*)/i.exec(lines.slice(e.start, e.end + 1).join(" "));
+  return m ? m[1].trim() : null;
+}
+
 /** One card per open escalation of the plan; `plan` is its repo-relative path, which names the card's id. */
 export function cardsFromPlan(text, { plan }) {
   if (typeof plan !== "string" || !plan) throw new Error("cardsFromPlan needs the plan's path, which names each card");
-  const { steps } = parsePlan(text);
+  const { steps, lines } = parsePlan(text);
   return openEscalations(text).map(e => {
     const files = e.step === 0 ? [] : steps.filter(s => s.n === e.step).flatMap(s => stepFiles(s.fields.Files?.text ?? ""));
     const paths = unique([...files, ...[e.question, ...e.options.map(o => o.text), e.consequence].flatMap(textPaths)]);
-    const card = { id: cardId(plan, e), sel: e.sel, step: e.step, kind: e.kind ?? null, question: e.question, options: e.options, recommended: e.default, consequence: e.consequence, see: e.see, paths };
+    const card = { id: cardId(plan, e), sel: e.sel, step: e.step, kind: e.kind ?? null, question: e.question, options: e.options, recommended: e.default, consequence: e.consequence, see: e.see ?? strayLink(lines, e), paths };
     return { ...card, pickable: pickable(card) };
   });
 }
@@ -247,7 +249,7 @@ function parseArgs(argv) {
       continue;
     }
     if (!["--plan", "--root", "--config", "--log"].includes(a)) throw new Error(`unknown argument ${a}`);
-    if (i + 1 >= argv.length || argv[i + 1] === "") throw new Error(`${a} needs a value`);
+    if (i + 1 >= argv.length || argv[i + 1] === "" || argv[i + 1].startsWith("--")) throw new Error(`${a} needs a value`);
     const value = argv[++i];
     if (a === "--plan") opts.plan = value;
     else if (a === "--root") opts.root = path.resolve(value);
