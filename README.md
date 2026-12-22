@@ -20,8 +20,9 @@ project that runs it keeps a pinned copy at `jig/` and changes jig there, never 
 | `commands/` | `/forge` (plan), `/anvil` (implement, attended), `/anvil-headless` (implement, unattended), `/gauge` (measure), `/survey` (design-system survey) |
 | `agents/` | `code-review`, `design-review`, `forge-review` and `verifier`; each ends on a fenced `json` verdict |
 | `skills/` | generic engineering skills the commands load |
+| `roles/` | the factory's four role charters, rendered to `.jig/roles/` only while `factory.policy` is set ([Decisions by an agent](#decisions-by-an-agent)) |
 | `hooks/hooks.json` | the headless gates (below); they act only under `JIG_HEADLESS=1` |
-| `bin/` | the tooling, Node built-ins only: `plan-lint`, `dod-run`, `graph`, `integrate`, `fragments`, `report`, `decide`, `metrics`, `step-gate`, `cross-review`, `dispatch-cloud`, `session-digest`, `memory-union`, `tsc-diff`, `plan-from-pr`, `usage-limit`, `failure-class`, `conflict-class`, `config-check`, `sync-jig`, `validate-shim`, `preflight`, `live-contract`, `design-round`, `survey-check`, `vendor` and the hook scripts |
+| `bin/` | the tooling, Node built-ins only: `plan-lint`, `dod-run`, `graph`, `integrate`, `fragments`, `report`, `decide`, `metrics`, `step-gate`, `cross-review`, `dispatch-cloud`, `session-digest`, `memory-union`, `tsc-diff`, `plan-from-pr`, `usage-limit`, `failure-class`, `conflict-class`, `config-check`, `sync-jig`, `validate-shim`, `preflight`, `live-contract`, `design-round`, `survey-check`, `vendor`, the factory's `card`, `session-run`, `answer-chain` and `agent-record`, and the hook scripts |
 | `live/kit.sh` | the live contract's helpers for a project's `verify.live` script (below) |
 | `driver/` | `anvil-orchestrate-ci.sh`, the bash driver a graph worker runs for one step (`ci.driver`), and `lib/anvilPrompts.sh`, the prompts it gives each session (`ci.driverLib`) |
 | `ci/` | GitHub Actions templates, rendered into the project by `sync-jig` |
@@ -214,7 +215,9 @@ already on 3000 nor a second server Playwright would start can answer for the bu
    when the pull request changes a path matching `verify.liveTrigger` or carries the `live-gate` label.
 6. **Report.** `bin/report.mjs` writes the PR body (DoD table, verdicts, decisions, attended checklist, the
    metrics row) or a blocked report with one closed question on the plan's tracking issue. A reply of
-   `/decide <step> <option> [note]` records the answer (`decision-relay.yml`) and dispatches the wave again.
+   `/decide <step> <option> [note]` records the answer (`decision-relay.yml`) and dispatches the wave again. A
+   project with a `factory` section lets an agent answer the questions it delegates first ([Decisions by an
+   agent](#decisions-by-an-agent)).
 
 **An escalation line.** Each open question in a plan's `## Escalations` chapter, whether a worker wrote it or
 integrate did, is one line:
@@ -375,6 +378,214 @@ changes anything else, starts nothing: dispatch those by hand, as before.
 - Re-running a green plan-merged run before wave 1 publishes `anvil/<slug>` dispatches again; the graph's
   concurrency group queues the duplicate, so cancel it.
 
+### Decisions by an agent
+
+A project can hand the questions it is willing to delegate to a product-manager agent, checked by reviewer agents
+and recorded by jig's own code, so a stopped run resumes without waiting for a person. Without a `factory` section
+nothing changes: every question waits for a person's `/decide`.
+
+**What happens when a run stops.** The report job posts the blocked report on the plan's issue as before, then
+dispatches `factory-decide.yml` with `-f issue=<n>` (a failed dispatch is a warning: the question waits for a
+person). That workflow re-reads the newest blocked report on the issue, as the relay does, and trusts nothing else
+from its input. Its `answer` job (`contents: read`, `issues: read`) reads the run branch's open escalations as
+cards (`bin/card.mjs`, `jig-card`), classifies each, and runs the agents on the delegable ones
+(`bin/answer-chain.mjs`): the PM answers with one of the card's options and its reasoning, or refers the card to a
+person; `po-review` and `tech-review` attack the answer, and `designer` joins when one of the card's paths matches
+`factory.uiPaths`. On an objection the PM revises once and every reviewer runs again; a second objection refers the
+card, with both answers and every objection. Its `record` job holds the write token (`contents`, `issues` and
+`actions: write`) and runs no model. It takes the relay's lock (`decision-relay-<issue>`), treats the `answer` job's
+bundle as untrusted, re-derives the open cards and their classes from the plan and the default branch's config,
+and records an answer (`bin/agent-record.mjs`, `jig-agent-record`) only on a card that is still open and
+delegable, with a pickable letter and a `pass` from every reviewer it requires. It commits the plan and the decision
+records to `anvil/<slug>` and posts one comment per answer or referral. When it recorded an answer, it then resumes
+the run as the relay does: the next blocked report while a person's question remains, else a dispatch of the first
+wave with an unfinished step. When it recorded only referrals, it stops after their comments, and the questions wait
+for a person.
+A comment it cannot post stops it before the dispatch, so a person dispatches by hand. Only the report job starts
+the workflow, so an agent's answer never starts another round, and one run of it per issue waits at most.
+
+**The six keys**, all optional and nullable (a key set to `null` needs its `reasons.<key>`). config-check refuses a
+section that sets some of `policy`, `log`, `neverDelegate`, `delegable` and `budget` but not all five; `uiPaths`
+may be left out.
+
+```json
+"factory": {
+  "policy": "docs/factory-policy.md",
+  "log": "docs/decisions",
+  "neverDelegate": [
+    { "class": "billing", "paths": ["^src/billing/"], "keywords": ["\\bprice", "invoice"] },
+    { "class": "ci", "paths": ["^\\.github/", "^ci/"], "keywords": [] }
+  ],
+  "delegable": { "kinds": ["infra"], "questionPaths": ["^docs/", "^src/copy/"] },
+  "uiPaths": ["^src/components/", "\\.css$"],
+  "budget": { "sessionCeilingUsd": 2 }
+}
+```
+
+- `factory.policy` (a file): the decision policy the agents read, in the project's own words: what the product is
+  for, which trade-offs it makes, what it keeps for a person.
+- `factory.log` (a directory): the decision records, one JSON file per card. config-check refuses a log inside
+  `.git`, `.github`, `.jig`, `jig`, `.claude` or `.anvil-runs`, or one that holds, equals or lies inside
+  `plan.dir` or `memory.dir`, since integrate refuses any step branch that touches it.
+- `factory.neverDelegate`: a non-empty list of `{ class, paths, keywords }` rules, each a lowercase kebab-case
+  class outside the ones jig gives (`infra`, `conflict`, `dod-red`, `question`, `linked`, `referred`, `capped`,
+  `manual`, `unclassified`) and two lists of regexes, not both empty. A card any rule matches goes to a person,
+  whatever else holds. Name a project's outside systems here (`"keywords": ["\\bstripe", "dashboard"]`): the
+  keywords are read in the question, every option and the consequence.
+- `factory.delegable`: `{ kinds, questionPaths }`. `kinds` holds at most `infra` (`[]` delegates questions only);
+  `questionPaths` are the areas a worker's question may lie in.
+- `factory.uiPaths`: regexes over a card's paths that bring in the designer.
+- `factory.budget`: `{ sessionCeilingUsd }`, the dollar ceiling of one model session, above 0 and at most 50.
+
+`factory.neverDelegate`'s paths and keywords and `factory.uiPaths` are matched ignoring case;
+`factory.delegable.questionPaths` is matched as written, so `^docs/` does not cover `Docs/`.
+
+**The roles.** While `factory.policy` is set, `sync-jig` renders four charters from `jig/roles/` to `.jig/roles/`:
+`pm` (on the `plan` model), `po-review`, `tech-review` and `designer` (on the `review` model), each with Read, Grep
+and Glob only, effort `xhigh` and a cap of 40 turns. `.jig/roles/` is a directory Claude Code does not load, so the
+charters are never subagents in the project's own sessions. Each charter has slots a project fills with an overlay
+at `<sync.overlays>/roles/<name>.md`, as for a command: `pm` has `product-context` and `never-delegated`,
+`po-review` has `product-context`, and `designer` has `design-system`. An overlay under `roles/` while
+`factory.policy` is unset is a render error (`roles render only while factory.policy is set`); charters rendered
+before the factory was switched off stay on disk, unread. Commit `.jig/roles/` with the rest of the render.
+
+**How a card is classified.** A card is one open escalation, named by its selector `<sel>`: the first 8 hex of the
+sha1 of its question and its ordinal among the step's entries with that question (`3f9c0a12-1`), so a repeated
+question gets its own. Its id is `<plan slug>-s<step>-<sel>`. Its paths are its step's **Files** (none for Step 0)
+and every path-shaped token in its question, options and consequence, backticked or not. `classify` goes in this
+order, and the first match wins:
+
+1. a `factory.neverDelegate` rule whose path regex matches a path, or whose keyword regex matches the text → the
+   rule's class, a person's;
+2. a `see:` link → `linked`, a person's (so a design round's question never reaches an agent);
+3. a decision record for the card already in the log → `referred`, a person's;
+4. two agent answers already on the card's step → `capped`, a person's (the loop cap, below);
+5. a letter, digit, mark, symbol or space outside ASCII, or an invisible character, which the rules may not read →
+   `unclassified`, a person's (punctuation such as `—`, `’` or `…` is read as usual);
+6. kind `infra` with `infra` in `kinds`, or kind `question` with at least one path and every path matching
+   `questionPaths` → delegable when it has a pickable option, else `manual`, a person's;
+7. anything else, every `conflict` and `dod-red` card and a question with no path among them → `unclassified`.
+
+The factory can carry out an answer only by recording it and dispatching the run, so an option is pickable only
+when that is enough:
+
+- an `infra` option that starts with `re-dispatch` or `dispatch`, names a wave or the run, and names nothing
+  `handsOrWait` lists: jig's own "re-dispatch wave 2 to run Step 1 again" after a step's branch went missing, and
+  "dispatch wave 2 again as it is" after a Step 0 stop;
+- a `question` option the next worker carries out on its own branch: its first word, in any case, is one of the
+  twelve verbs of the allow-list, `fix`, `revert`, `keep`, `drop`, `accept`, `use`, `rename`, `reject`, `allow`,
+  `treat`, `require` or `support` (`branchLocal`), and it names nothing `handsOrWait` lists.
+
+`handsOrWait` refuses an option with a word that starts with a stem for a person or a wait (`manual`, `owner`,
+`human`, `person`, `team`, `reviewer`, `ask`, `approv`, `decid`, `escalat`, `wait`, `until`, `after`, `once`,
+`later`, `defer`, `retr`, `tomorrow`, `week`, the weekdays and the months but `may`, and more) or for work outside the
+worker's branch (`merg`, `rebas`, `push`, `reset`, `tag`, `releas`, `deploy`, `staging`, `production`, `migrat`,
+`stamp`, `publish`, `secret`, `token`, `label`, `github`, `admin`, `console`, `dashboard`, `setting`, `branch`,
+`dod`, and more); the phrases `by hand` and `pull request`; the words `pr`, `prs`, `prod`, `main` and `dev`; an edit, change,
+amend, rewrite or update of `the plan`; and a delete of a branch-shaped path. A stem that catches an innocent word
+only sends the card to a person. `bin/card.mjs` holds the full lists. A worker that wants its question answered by an
+agent opens an option the next worker can carry out with the change itself (`keep the parser strict`, `fix the
+off-by-one in bin/a.mjs`) and words any other option plainly, so a person answers that card; `anvil-headless` tells
+its workers so. The lists cannot name everything out of reach (`file an issue`, `rotate the API key`), so the PM and
+both reviewers refer or object to a pick the next worker cannot carry out.
+
+jig's own entries for a step whose worker died or blocked ("Step N did not finish in wave K: …"), which includes
+one that hit a usage limit, and for a DoD grade that did not finish ("The DoD grade of … did not finish") are never
+delegable, whatever their kind: reading a dead worker's log, waiting for a limit's reset and moving a run past an
+ungraded wave are a person's work. `node jig/bin/card.mjs --plan <plan> --format=json` prints every open card with its
+class, its reason, its pickable letters and its step's agent answers.
+
+**The loop cap.** An agent answers at most two cards of one step in one plan, counted by the step's
+`### Decision (Step N) — Agent (` headings, which an overrule does not remove; every card after that is `capped`. A
+referral is not an answer and does not count. The record job counts again after each card it records, so one
+bundle cannot pass the cap. A step that keeps dying cannot cycle through agent answers and re-dispatches.
+
+**What a session may do.** Each role runs as its own `claude -p` session through `bin/session-run.mjs`
+(`jig-session-run`), so a reviewer's verdict never passes through the PM's words. The session runs with
+`--restricted` in the run branch's checkout, with `--add-dir` for the one directory holding what the job pinned
+from the default branch: `jig/bin`, the config, the rendered charters, the policy, the decision records, and the
+plan as the run's base branch holds it, whose goal chapters the agents read (a worker could change the run branch's
+copy). Its file tools reach those two directories and nothing else, symlinks included; it loads no project
+`CLAUDE.md` or settings, and its hooks are off (`--settings '{"disableAllHooks":true}'`). It has Read, Grep and
+Glob, plus `StructuredOutput` for its answer, under `--permission-mode dontAsk`, with no tool that runs code or
+writes, no MCP server (`--strict-mcp-config`), no write token and no network tool. Each session is capped by the
+charter's turns, `--max-budget-usd` at `factory.budget.sessionCeilingUsd` and a wall-clock timeout; a card starts at
+most eight sessions, and the `answer` job starts none within two minutes of its 40-minute deadline. The runner
+refuses an answer that holds `CLAUDE_CODE_OAUTH_TOKEN`, as is or encoded, and a refused session's text never
+reaches a comment. Each session writes a cost row (`kind: "session"`, with its `flags`, `total_cost_usd` and
+`permission_denials`) to the workflow's artifact, never to `metrics.jsonl`.
+
+**The comment and the overrule.** Each agent answer posts one comment: the question, the pick, the reasoning,
+each review, and for every other option the line that overrules it, `/decide <step> <letter> card:<sel>`. Model
+text is rendered inert (no HTML, markdown link, image or mention). In the plan the answer closes its entry with
+`status: decided <L> by agent:pm (<date>)` and adds `### Decision (Step N) — Agent (pm): <option>`, with its
+reasoning, each review and `Decided by: the pm agent on <date>, through the factory`. A person's login can never
+hold a `:`, so `agent:pm` tells the two apart, and a design round still takes only a `— Human:` decision. The PR
+body's heading counts the decisions apart (`N autonomous, M by an agent, K by a human`) and lists each agent
+answer, and `metrics.mjs` adds an "Agent decisions" column.
+
+A person overrules an agent answer with `/decide <step> <letter> card:<sel> [note]`. `card:<sel>` is the note's
+first word; a note that names a card anywhere else, a quote-reply of the agent's comment included, is refused, so
+type the selector at the start. Without a selector, `/decide <step> <letter>` answers the step's first open
+question, as always, and overrules only when the step has none and exactly one agent answer no person has
+overruled; with two, it is refused and lists the selectors. The agent's own letter is refused as nothing to
+overrule. The relay records the person's answer with an `Overrules` line, marks the decision record `overruled`
+(with the person's letter, login and date), labels the issue `jig-overruled` (creating the label when missing) and
+comments: the run stops before its next wave; a step that already ran on the agent's answer stays done until a
+person removes its `✅ DONE` stamp on `anvil/<slug>` and dispatches its wave again; with no wave left, the run's pull
+request rests on the overruled answer; and the `gh workflow run anvil-graph.yml …` line that resumes the run by hand
+once the label is removed. It still posts the next blocked report while questions remain, and it never dispatches.
+
+The relay passes `--log` to `decide.mjs` only when the default branch's `factory.log` is a plain relative path that
+resolves to a directory inside the run branch's checkout, outside `.git`; otherwise it warns. When `decide.mjs` fails
+on the record, the relay records the answer without it and the comment names the failure, so a bad log or record
+costs only the record's update. When adding the label fails, the comment says the run will not stop by itself.
+
+`jig-overruled` is the stop. publish reads it (case-insensitively) only when it is about to dispatch, before the
+retry of a wave whose runner died and before the next wave; with it, publish dispatches neither, comments that the
+run stopped before that wave, and removes the label. Re-running that run's publish job dispatches the stopped wave,
+as resuming by hand does. A failed read of the labels fails publish, so the report job reports the stop.
+`factory-decide.yml` does nothing while the issue carries the label, so no agent answer resumes an overruled run. A
+person's answer to another open question resumes the run and removes the label, as their go-ahead. An overrule
+recorded after publish read the label lets that one dispatch through; the next wave boundary stops the run.
+
+**The decision records.** Each answered card writes `<factory.log>/<id>.json` on `anvil/<slug>`:
+`{ id, type: "decision", class, origin, question, options, recommended, status, answer, cost_usd }`, `status` being
+`answered`, and `answer` holding the letter, the actor (`{ kind: "agent", role: "pm" }`), the reasoning, the reviews
+and the time. A referral writes the same shape with `status: "referred"` and the PM's answers and the objections, so
+no later run asks the agents again, but only when the agents judged the card (the PM referred it, picked a letter
+the factory cannot carry out, or the reviewers objected twice). A referral after a failed session or after running
+out of time writes none, and its comment says a later factory run may ask again. `agent-record` never overwrites a
+record: a card whose record exists is `referred`, a person's. An overrule rewrites the record to `status:
+"overruled"`. The records reach the default branch with the run's pull request; from there the PM reads up to 20
+`answered` and `overruled` ones, newest first, as precedent (an `overruled` record is the owner correcting an
+agent). A record this run wrote is not yet a precedent within it.
+
+**No worker path to a decision.** A headless worker cannot record one: the guardrail's `decide-run` rule denies it
+`decide.mjs`, `jig-decide`, `agent-record.mjs` and `jig-agent-record` (by `node`, `npx` or `npm exec`, any path), and
+its `decision-log` rule denies a write under `factory.log`, or a delete that holds it. A read-only mention (`cat`,
+`grep`, `node --check`) stays allowed. Since a determined session can route around a hook, integrate is the backstop:
+it refuses a step branch whose own commits, or whose merge, change anything under the merge base's `factory.log`,
+and escalates it as a conflict, and the fold refuses a fragment holding a `### Decision (Step N) — Human:` or
+`— Agent (` heading.
+
+**What it needs.** `factory-decide.yml` reads everything from the default branch, so each job fails before any
+session unless that branch carries: the four rendered charters at `.jig/roles/`, the policy file, `jig/bin` and
+`jig/versions.json`, `factory.policy` and `factory.log` as plain relative paths (the policy not named
+`base-plan.md`), and a `factory.budget.sessionCeilingUsd` that is a plain number. The run's base branch must hold a
+copy of the plan, whose goal chapters the agents read. `CLAUDE_CODE_OAUTH_TOKEN` must be a repository secret the
+workflow can read: neither of its jobs declares a GitHub `environment`, so an environment secret never reaches it,
+and only the step that runs the sessions holds it. The repository variable `JIG_PAUSE`, set to any value (`false`
+included), keeps both jobs from running, so a blocked run waits for a person; it does not pause a graph run under
+way. A run costs at most its open delegable cards × 8 × the ceiling.
+
+**Switching it on.** Write the policy, add the `factory` section, run `npm run sync:jig` (it renders `.jig/roles/`
+and `<ci.outputDir>/factory-decide.yml`, and re-renders `anvil-graph.yml` with the dispatch and the label check), and
+land it all on the default branch (attended, as any workflow change is). Run
+`node jig/bin/card.mjs --plan <plan> --format=json` on a stopped plan to see which cards the factory would answer.
+To switch it off, delete any overlays under `<sync.overlays>/roles/`, remove the section and render:
+`factory-decide.yml` goes, and the graph stops dispatching it.
+
 ## Design
 
 jig can put design before the build in three ways: a design system that review holds a diff to, an opt-in design
@@ -514,10 +725,14 @@ Everything below is created in the adopting repository. Run each command from it
      lockfiles left out; the rest of the prompt is capped on its own), and `privacy`, which on OpenRouter
      (`*.openrouter.ai`) picks providers that collect nothing and keep nothing (`zdr`, the default), that collect
      nothing (`no-training`), or any (`provider-default`). Other endpoints get no routing preference.
+   - `factory` (optional): the agent that answers the questions a project delegates, with `policy`, `log`,
+     `neverDelegate`, `delegable`, `budget` and optionally `uiPaths`, all or none
+     ([Decisions by an agent](#decisions-by-an-agent)).
 
    Only `ci.awsRegion`, `ci.awsEnvironment`, `ci.autoDispatch`, `report.prTemplate`, `sync.overlays`, `board`,
-   `guard.sandbox`, `review.cross` and `design.capture` may be `null`, each with a `reasons.<key>` entry.
-   `ci.autoDispatch`, `ci.awsEnvironment` and `design.capture` may also be left out. `ci.autoDispatch` is a flag:
+   `guard.sandbox`, `review.cross`, `design.capture` and the `factory.*` keys may be `null`, each with a
+   `reasons.<key>` entry. `ci.autoDispatch`, `ci.awsEnvironment`, `design.capture` and the `factory` section may
+   also be left out. `ci.autoDispatch` is a flag:
    config-check refuses any value but `true`, `false` and a reasoned `null`. `sync-jig` itself renders
    `plan-merged.yml` for any value but absent, `null` or `false` (the string `"false"` renders it), so keep it a
    JSON boolean and let config-check judge it. A `null` `ci.awsRegion` drops the templates' AWS role steps: they sit between
@@ -575,8 +790,9 @@ Everything below is created in the adopting repository. Run each command from it
      header;
    - `.claude/settings.json`: jig's four hooks, merged in beside any hooks the project already has;
    - `<ci.outputDir>/anvil-graph.yml`, `anvil-step.yml`, `dod-checks.yml`, `live-gate.yml`,
-     `decision-relay.yml`, `jig-eval.yml`, and `plan-merged.yml` only with `ci.autoDispatch: true`: the CI templates
-     with every `{{config.*}}` token rendered;
+     `decision-relay.yml`, `jig-eval.yml`, `plan-merged.yml` only with `ci.autoDispatch: true`, and
+     `factory-decide.yml` only with `factory.policy` set: the CI templates with every `{{config.*}}` token rendered;
+   - `.jig/roles/`, only with `factory.policy` set: the factory's four role charters, rendered the same way;
    - `.jig/sync-manifest.json`: what sync generated, so a later sync can remove what it no longer renders.
 
    Commit them. `npm run sync:jig:check` (also a `dod-checks` step) reports drift; never edit the copies.
@@ -618,7 +834,8 @@ Everything below is created in the adopting repository. Run each command from it
      log, but not a credential fetched with it.
 
    So `verify.prepare` and `verify.live` must never write a listed secret, or a credential fetched with one,
-   into any of those. `jig-eval.yml` also reads `CLAUDE_CODE_OAUTH_TOKEN`. With `review.cross` set, add
+   into any of those. `jig-eval.yml` also reads `CLAUDE_CODE_OAUTH_TOKEN`, and so does `factory-decide.yml`'s
+   sessions step when the project has a `factory` section; keep it a repository secret. With `review.cross` set, add
    `JIG_CROSS_REVIEW_KEY`, the endpoint's API key. Only the `cross-review` job reads it, and that job runs no code
    from the worker's branch; still give the key a spending limit. Without it the review records `skipped`. Create
    the `live-gate` and `jig-eval` labels (the graph creates `needs-decision` and
