@@ -131,7 +131,9 @@ describe("sync renders the roles only for a factory", () => {
     expect(roleTargets(host({ ...FACTORY, policy: null }))).toEqual([]);
     expect(roleTargets(host(null))).toEqual([]);
     expect(roleTargets(host({ ...FACTORY, policy: false })), "false is off, as for a template's requires line").toEqual([]);
-    expect(targets(host(FACTORY)).filter((t: string) => !t.startsWith(".jig/roles/"))).toEqual(targets(off));
+    expect(targets(host(FACTORY)).filter((t: string) => !t.startsWith(".jig/roles/") && t !== ".github/workflows/factory-decide.yml")).toEqual(targets(off));
+    expect(targets(off)).not.toContain(".github/workflows/factory-decide.yml");
+    expect(targets(host(FACTORY))).toContain(".github/workflows/factory-decide.yml");
   });
 
   it("fills a role's slot from its overlay, and refuses a role overlay while factory.policy is unset", () => {
@@ -157,7 +159,7 @@ describe("sync renders the roles only for a factory", () => {
     const config: Json = JSON.parse(readFileSync(join(root, "jig.config.json"), "utf8"));
     delete config.factory;
     writeFileSync(join(root, "jig.config.json"), JSON.stringify(config, null, 2));
-    expect(drift(root)).toEqual([".github/workflows/anvil-graph.yml", ".jig/sync-manifest.json"]);
+    expect(drift(root)).toEqual([".github/workflows/anvil-graph.yml", ".github/workflows/factory-decide.yml", ".jig/sync-manifest.json"]);
     expect(sync(root).kept).toEqual(ROLES.map(r => `.jig/roles/${r}.md`));
     for (const role of ROLES) expect(existsSync(join(root, `.jig/roles/${role}.md`)), role).toBe(true);
     expect(drift(root)).toEqual([]);
