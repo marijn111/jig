@@ -697,7 +697,7 @@ Claude Code 2.1.293 and 2.1.309.
   `anvilPrompts.test.ts:141`), and take 134 s and 102 s on a runner (test run 50692637606); `test.yml` runs them.
 - **Verification**: `npx vitest run --config vitest.config.mjs __tests__/decisionGuards.test.ts __tests__/hooks.test.ts __tests__/fragments.test.ts __tests__/escalationKind.test.ts __tests__/escalationSee.test.ts __tests__/graph.test.ts __tests__/conflictUnion.test.ts __tests__/memoryUnion.test.ts __tests__/failureClass.test.ts __tests__/retryWiring.test.ts __tests__/waveRetry.test.ts __tests__/residualReroute.test.ts __tests__/dispatchCloud.test.ts __tests__/report.test.ts __tests__/evals.test.ts __tests__/selfContained.test.ts --testTimeout=30000`
 
-### Step 6 — The session runner
+### Step 6 — The session runner ✅ DONE (2026-12-22)
 - **Objective**: `bin/session-run.mjs` runs one confined, capped role session and returns its structured answer
   and a cost row.
 - **Files**: `bin/session-run.mjs` (🔴 — it is the confinement), `package.json` (🟢 — `jig-session-run`),
@@ -1157,6 +1157,10 @@ None yet. A session appends `- **(→ Step N)** <carry-forward and why>` here.
 - **(→ Step 12)** The README's factory section should say how each regex list is matched: `factory.neverDelegate` paths and keywords and `factory.uiPaths` ignore case, and `factory.delegable.questionPaths` does not (Step 4's decision).
 - **(→ follow-up, no step)** (Step 5 has run without it, and no later step owns integrate) A worker's escalation can give two options the same letter (`A — wait for the owner; A — keep the parser strict`), and `decide()` records the first. `card.mjs`'s `pickable` never lists a repeated letter, so the factory cannot pick one. integrate's fold (`fragmentProblem`, or `checkedEscalations`) should also refuse a worker entry whose options repeat a letter, so a person is not asked an ambiguous question either.
 - **(→ follow-up, no step)** `parseEntryText` (`bin/decide.mjs`) reads `see:` only after `kind:` or `consequence:`. A worker's `see:` before `options:` stays in the question, and one between `options:` and `default:` ends the last option: integrate's fold keeps that text, and `card.mjs` reads a `see:` anywhere in the entry's lines, so such a card is `linked` and goes to a person. A `see:` between `default:` and `consequence:`, or after `status:`, is swallowed into that field, and integrate's rebuild (`escalationFragment`, `checkedEscalations` in `bin/integrate.mjs`) drops it: the plan then holds no link, the blocked report shows none, and `card.mjs` classifies the card on its other fields, so it can be delegable. Only integrate can close this: refuse a worker entry whose lines hold a `see:` field the parser did not read as one, or keep the link when rebuilding. No later step owns integrate; it should land before A2 switches a factory on.
+
+- **(→ Step 7)** `bin/session-run.mjs` refuses (exit 2, no session) a prompt that starts with `-` or `/`, a prompt of one word, and any argument over 100 KiB (the prompt, or the `--agents` JSON that carries the charter's body), because the CLI reads `-p` as a boolean and the prompt as its positional argument; open every prompt on a line of text and keep it well under 100 KiB. It prints `{ verdict, reason, output, row, argv }` with `--format=json` and exits 0 on `OK`, 1 on `FAILED` or `REFUSED` and 2 on a usage, read or charter error (treat 2 like any session that is not `OK`: refer the card). `--row-out` is overwritten, so give each session its own file under `--rows`. `--timeout-sec` and `--ceiling-usd` take a plain decimal (no exponent), the timeout above 0 and at most 86,400 and the ceiling above 0 and at most 50, so pass the clamped timeout as a whole number of seconds. `--add-dir` and `--cwd` are passed on as real paths and refused when either holds the home directory, lies in a hidden directory of it, or holds or lies in `/proc`, `/sys`, `/dev`, `/run` or `$CLAUDE_CONFIG_DIR`. A `--protect` whose variable is unset or holds 8 characters or fewer is a usage error, so protect only variables the job sets. A charter must carry a rendered `model`, an `effort` and a `maxTurns`; pass `.jig/roles/<role>.md` from the pin, never `jig/roles/`, whose `{{models.*}}` tokens are refused.
+- **(→ Step 9)** The `answer` job's session step should set `JIG_CLAUDE_BIN` only if the CLI is not `claude` on an absolute PATH entry (the runner looks a bare name up in absolute entries only), keep `CLAUDE_CODE_OAUTH_TOKEN` (or `ANTHROPIC_API_KEY`) as the only secret in its environment, and upload the `--rows` files, not the session's stdout, as the cost evidence: a `REFUSED` row keeps only the denied tools' names, and its `reason` names the variable, never the value.
+- **(→ follow-up, no step)** (for A2, which a worker may not edit) Probe, on the pinned CLI, whether a role session under `--restricted` loads skills or custom commands from its working directory (the run branch's checkout, which a worker writes) and whether they can widen `dontAsk`; probe E covered only `CLAUDE.md` and symlinks. If they load, add `--disable-slash-commands` to `buildArgv` in `bin/session-run.mjs` once a probe shows `--agents` still applies with it, and update DoD line 398's expectations with it.
 
 ## Autonomous Decisions (taken during unattended implementation)
 None yet. Each session appends its entries here.
@@ -1664,3 +1668,87 @@ None yet. Each session appends its entries here.
 - **Effect on plan**: none.
 - **Plan impact**: none
 - **Revisit if**: a pick that slips through one of these reaches a worker.
+
+### Decision (Step 6) — The runner refuses a reach where the session's environment or credentials can be read, and passes real paths
+- **Encountered**: the plan says `--add-dir` is passed on as an absolute path, and the session's file tools reach `--cwd` and `--add-dir`. It does not say what happens when either names a place where the session token can be read: `/proc/<pid>/environ` (the CLI runs with the runner's environment), the CLI's own config directory, or a credential file under the home directory.
+- **Options**: A — resolve both to their real paths and refuse (exit 2) one that holds the home directory (the filesystem root included), lies in a hidden directory of it (`~/.claude`, `~/.config`, `~/.ssh` …), or holds or lies in `/proc`, `/sys`, `/dev`, `/run` or `$CLAUDE_CONFIG_DIR`; B — pass them as given.
+- **Chosen**: A — `bin/session-run.mjs` is the confinement (🔴), probe E showed the CLI already refuses reads through symlinks that leave the working directories, and a real path makes the row's `flags` and `cwd` say exactly what the session could read. A runner's workspace lives under the home directory in a visible directory, so the workflow's checkout passes. Round 1's haiku reviewer found the first version refused only `/` and the home directory itself; this is the fix.
+- **Effect on plan**: none — contained within Step 6.
+- **Plan impact**: none
+- **Revisit if**: a runner's checkout ever sits at or above `$HOME`, in a hidden directory of it, or inside `$CLAUDE_CONFIG_DIR`.
+
+### Decision (Step 6) — A prompt the CLI could read as a flag or a command is a usage error
+- **Encountered**: in Claude Code 2.1.293 `-p` is a boolean (`-p, --print`) and the prompt is the positional `[prompt]` argument (`claude --help`), so a prompt file whose text starts with `-` (a markdown list, say) would be read as a flag, one that starts with `/` as a slash command or skill, and a prompt of one word (`doctor`, `update`) possibly as a subcommand. One argument also carries at most 128 KiB on Linux.
+- **Options**: A — refuse each with exit 2 and a message saying why, and refuse any argument over 100 KiB by name; B — prepend a newline to such a prompt; C — pass it through.
+- **Chosen**: A — fails closed and visibly, changes no prompt text behind the caller's back, and Step 7 builds every prompt, so a residual tells it to open on a line of text.
+- **Effect on plan**: Step 7's prompt builder must not start a prompt with `-` (residual).
+- **Plan impact**: minor
+- **Revisit if**: the CLI gains a way to pass the prompt that no flag parser reads (stdin is closed by design).
+
+### Decision (Step 6) — A charter must carry a rendered model, an effort and a turn cap
+- **Encountered**: the plan builds `--model`, `--effort` and `--max-turns` from the charter but does not say what happens when one is missing.
+- **Options**: A — refuse the charter (exit 2) unless `name` is kebab-case, `model` is a model id (`MODEL_ID`) or one of opus, sonnet, haiku, fable, `effort` is one of `EFFORTS` and `maxTurns` a positive integer, all from `bin/validate-shim.mjs`; B — leave the flag out and let the CLI default.
+- **Chosen**: A — no session starts uncapped, and an unrendered `{{models.*}}` token (a charter read from `jig/roles/` rather than `.jig/roles/`) fails at once instead of reaching the CLI. Step 3's charters carry all three.
+- **Effect on plan**: none — contained within Step 6.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 6) — The scrub reads all of stdout, decoded too, and a refused row keeps only the denied tools' names
+- **Encountered**: the plan says `REFUSED` "when the output holds a protected value" in six forms or any 16 characters of it. stdout also carries the CLI's `result` text and `permission_denials` (with each denied tool's input), and the row carries the denials to `--row-out`.
+- **Options**: A — search the whole raw stdout and every string and key of the parsed result (so a JSON `\u` escape is read decoded), and on `REFUSED` reduce the row's denials to `{ tool_name }` and drop its `modelUsage`; B — search only `structured_output`.
+- **Chosen**: A — a superset of the plan's rule that keeps the row from carrying what the output may not. The forms, for the whole value and for each of its 16-character slices: as is and reversed; base64 and base64url at each of the three byte offsets a longer encoded text can put it at (runs of 8 characters or more, plus the whole encoding with and without padding); hex, matched against the text's hex digits with every other character dropped (so `%xx`, `\x`, `0x`, spaces and any case are read); and, for the whole value, URL-encoding in any case. The text is also searched with whitespace dropped, so wrapped base64 counts. Values of 8 characters or fewer, and unset ones, are not searched. Round 1's opus and haiku reviewers found base64 of halves and slices, wrapped base64, separated hex, lower-case `%xx` and short values at offsets missed by the first version; this covers them.
+- **Effect on plan**: none — contained within Step 6.
+- **Plan impact**: none
+- **Revisit if**: a CLI release prints the session's environment or a token in its normal JSON result (it would refuse every session; A2 would show it).
+
+### Decision (Step 6) — Shapes the plan left open: the row, the dry run, the schema subset, the caps and the process
+- **Encountered**: several output shapes, limits and process rules are not fixed by the plan.
+- **Options**: A — the choices below; B — the plan's field lists only.
+- **Chosen**: A —
+  the cost row carries a `reason` after `outcome` and a `cwd` after `flags` (A2 reads why a session failed and what it could read off the row); `flags` drops `-p` and `--agents` with their values, so it keeps no prompt and no charter body while `--allowedTools` still shows the tools; a denial keeps its tool's name and its input when that is JSON of at most 2,000 characters, else a `<N characters, omitted>` note;
+  `--dry-run` prints `{ bin, cwd, argv }`, and `--format=json` adds `reason` to `{ verdict, output, row, argv }`; text is the default format;
+  the schema is checked against a subset `validate` enforces in full (`type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, string lengths and `pattern`, `items` and their counts, `minimum`/`maximum`), each keyword's value type-checked, with an object at its root; any other keyword is a usage error rather than an unchecked rule;
+  `OK` needs a JSON object with `type: "result"`, `subtype: "success"` and an `is_error` that is `false` or absent, read from stdout whatever the exit code, as the plan says;
+  `--ceiling-usd` is a plain decimal above 0 and at most 50, through config-check's `checkBudget`, as `factory.budget` is, and is passed on as written; `--timeout-sec` is above 0 and at most 86,400;
+  a `--protect` whose variable is unset or holds 8 characters or fewer is a usage error, and the runner warns on stderr when neither `CLAUDE_CODE_OAUTH_TOKEN` nor `ANTHROPIC_API_KEY` is set;
+  `$JIG_CLAUDE_BIN`, or `claude`, is looked up in PATH's absolute entries only, so an empty or `.` entry never runs a `claude` from the worker-written checkout; the child gets the `env` `main` was given;
+  after the CLI exits, the runner SIGKILLs what is left of its process group and waits at most 2 s for stdout to close; stdout over 4 MiB is `FAILED` and kills the group at once; a signal to the runner (INT, TERM, HUP) or its exit kills the group first; an exception while judging is `FAILED`; a row that cannot be written still prints the verdict and exits 2;
+  a binary that cannot start is `FAILED` with its error code, and its row is written.
+- **Effect on plan**: Step 7 reads `{ verdict, reason, output, row }` and gives each session its own `--row-out` file, which the runner overwrites (residual).
+- **Plan impact**: minor
+- **Revisit if**: Step 7 or Step 9 needs the plan's exact row fields.
+
+### Decision (Step 6) — Round 1 findings not taken
+- **Encountered**: round 1 raised items this step leaves as they are.
+- **Options**: A — leave each, with its reason; B — change the runner for each.
+- **Chosen**: A —
+  an environment allow-list for the child (haiku): the CLI's needs (auth, proxy, CA, config variables) are not probed, and the plan already keeps the session step's environment to the session token (Step 9); the reach guard keeps `/proc` out of the session's file tools;
+  keeping the CLI's stderr for diagnostics (sonnet): stderr is dropped, so nothing the session prints there can reach a log or a row; A2 runs a session by hand when it needs the CLI's own words;
+  `--disable-slash-commands` (haiku, sonnet): no probe shows it leaves `--agents` working, and the plan's argv is pinned by the DoD; a leading `/` and a one-word prompt are refused instead, and whether a checkout's skills or commands load under `--restricted` goes to a follow-up residual for A2;
+  an upper bound on the charter's `maxTurns` and a bounded scrub cost on a huge stdout (sonnet, haiku): the dollar ceiling bounds the cost, the charters set 40, and stdout over 4 MiB is `FAILED` before the scrub reads it;
+  a test of the SIGTERM sent on a timeout apart from the SIGKILL that follows the CLI's exit (sonnet): both end the group, and the SIGKILL 10 s after an ignored SIGTERM, the runner's own signals and the stray grandchild are each tested.
+- **Effect on plan**: none.
+- **Plan impact**: minor
+- **Revisit if**: A2 shows the CLI needs a variable the runner should pass explicitly, or that skills in the checkout load under `--restricted`.
+
+### Decision (Step 6) — Review rounds
+- **Encountered**: `bin/session-run.mjs` is 🔴, so round 1 ran three `code-review` tiers in parallel and later rounds one `code-review` at its default model.
+- **Options**: A — the rounds below; B — n/a.
+- **Chosen**: A —
+  round 1, tree `2d75ada`: opus 0 blockers, 4 should-fix; sonnet 0 blockers, 3 should-fix; haiku 1 blocker (the reach guard admitted `/proc`, `/proc/self` and `~/.claude`), 8 should-fix. All were fixed, except the items in "Round 1 findings not taken";
+  round 2, tree `99d439e`: `code-review` (default model) returned PASS with 0 blockers and 0 should-fix. It answered "resolved" for the blocker and every should-fix item, and it agreed with each item left. Review ended there.
+- **Effect on plan**: none.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 6) — Round 2 nits left as they are
+- **Encountered**: round 2's reviewer listed four minor points, none a should-fix item. The 🔴 rules say each is fixed or logged, and after the final round only the plan and the fragments may change.
+- **Options**: A — log them; B — change the code and run another round.
+- **Chosen**: A —
+  "Signal handlers are registered after `spawn()` returns … A signal in that microsecond window would still orphan the CLI": the window is one synchronous call, and the job's own cleanup ends the CLI;
+  "the home directory comes from `os.homedir()`, which reads `process.env.HOME`, while `CLAUDE_CONFIG_DIR` and the child's environment come from the injected `env`": this matters only for an in-process caller that passes its own `HOME`, and Step 7 calls the bin as a process;
+  "the guard accepts the runner's temp directory itself": Step 9 passes `$RUNNER_TEMP/pin`, never `$RUNNER_TEMP`;
+  "The overflow test passes even without the kill … `modelUsage: null` on a REFUSED row is not asserted": both are test gaps, and the code does both.
+- **Effect on plan**: none.
+- **Plan impact**: none
+- **Revisit if**: Step 7 runs sessions in-process, or Step 9 pins inputs straight into `$RUNNER_TEMP`.
