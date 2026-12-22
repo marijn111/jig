@@ -30,8 +30,11 @@
  *              of --merge-base. Any other conflict, or a symlink there, aborts that merge and
  *              escalates with the conflicting paths. A merge that changes the plan's Definition of Done, Escalations,
  *              Residuals or Autonomous Decisions chapters, which headings carry ✅ DONE, or any step's heading,
- *              `Depends on` or `**Files**` text (or adds a step-heading lookalike), is undone and escalated. The
- *              next step is still tried.
+ *              `Depends on` or `**Files**` text (or adds a step-heading lookalike), is undone and escalated. A
+ *              branch whose own commits (those HEAD and the merge base lack) change anything under the `factory.log`
+ *              that `jig.config.json` names at `<remote>/<merge-base>` is refused before merging and escalated as a
+ *              conflict, and so is a merge that deletes a path there or leaves one different from the merge
+ *              base's (undone); without --merge-base nothing is checked. The next step is still tried.
  * Then, for each merged step in step order, its `.jig/fragments/<slug>/s<N>/{escalations,residuals,decisions}.md`
  * (read from the commit, regular files only) are folded into the plan's chapters (fragments.mjs, the fold the
  * sequential loop runs) and removed, and its `### Step <N>` heading is stamped `✅ DONE (<date>)`, in one commit. A
@@ -75,7 +78,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { MEMORY_DIR_REFUSED } from "./config-check.mjs";
+import { CONFIG_PATH, MEMORY_DIR_REFUSED, SAFE_PATH, lookup } from "./config-check.mjs";
 import { additionsUnion } from "./conflict-class.mjs";
 import { slugOf } from "./dod-stop-gate.mjs";
 import { collectLines, gradePlan } from "./dod-run.mjs";
@@ -214,11 +217,41 @@ function stageText(root, file, stages, text) {
 
 const isAttributes = f => path.posix.basename(f).toLowerCase() === ".gitattributes";
 
-export function attributeFiles(root, ref, trusted = []) {
+/** `{ files }`: the paths `keep` takes among those the commits of `ref` that HEAD and `trusted` lack change; `{ error }` when git cannot list them. */
+function ownFiles(root, ref, trusted, keep) {
   const log = git(root, ["log", "-z", "--root", "--format=", "--name-only", "--no-renames", "--cc", "--end-of-options", ref, "^HEAD", ...trusted.map(t => `^${t}`)]);
   if (log.code !== 0) return { error: log.err || `git log exited ${log.code}` };
-  return { files: [...new Set(log.raw.split("\0").filter(isAttributes))] };
+  return { files: [...new Set(log.raw.split("\0").filter(f => f && keep(f)))] };
 }
+
+export function attributeFiles(root, ref, trusted = []) {
+  return ownFiles(root, ref, trusted, isAttributes);
+}
+
+/** Whether `file` is the decision log `dir`, under it, or a path holding it (a file or link in a parent's place), in any case. */
+const atDecisionLog = (dir, file) => {
+  const [held, f] = [dir.toLowerCase(), file.toLowerCase()];
+  return f === held || f.startsWith(`${held}/`) || held.startsWith(`${f}/`);
+};
+
+/** The paths at the decision log `dir` (see atDecisionLog) that the commits of `ref` HEAD and `trusted` lack change. */
+export function decisionLogFiles(root, ref, dir, trusted = []) {
+  return ownFiles(root, ref, trusted, f => atDecisionLog(dir, f));
+}
+
+/**
+ * The paths at the decision log `dir` a merge from `pre` to HEAD deleted, or left different from the base tree's
+ * (`attrTree`): a merge commit hides a revert or a delete from the branch's own log, which lists only what differs
+ * from every parent.
+ */
+export function mergedDecisionLog(root, pre, dir, attrTree) {
+  const diff = git(root, ["diff", "-z", "--name-only", "--no-renames", pre, "HEAD", "--"]);
+  if (diff.code !== 0) return { error: diff.err || `git diff exited ${diff.code}` };
+  const entry = (tree, f) => git(root, ["--literal-pathspecs", "ls-tree", "-z", tree, "--", f]).raw.split("\t")[0];
+  return { files: diff.raw.split("\0").filter(f => f && atDecisionLog(dir, f)).filter(f => (entry(pre, f) && !entry("HEAD", f)) || entry("HEAD", f) !== entry(attrTree, f)) };
+}
+
+const listed = files => `${files.slice(0, 5).map(f => clean(f, 120)).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
 
 export function mergedAttributes(root, pre, attrTree) {
   const diff = git(root, ["diff", "-z", "--name-only", "--no-renames", pre, "HEAD", "--"]);
@@ -392,6 +425,21 @@ function treeFile(root, rev, rel) {
   return blob.code === 0 ? { mode: entry[1], text: blob.raw } : null;
 }
 
+/** `{ dir, problem }`: jig.config.json `factory.log` as committed at `rev`, normalized; `dir` null when it names none or cannot be read. */
+export function decisionLogAt(root, rev) {
+  const file = treeFile(root, rev, CONFIG_PATH);
+  if (!file) return { dir: null, problem: null };
+  let log;
+  try {
+    log = lookup(JSON.parse(file.text), "factory.log");
+  } catch {
+    return { dir: null, problem: `${CONFIG_PATH} at the merge base is not valid JSON` };
+  }
+  if (log === undefined || log === null) return { dir: null, problem: null };
+  const dir = typeof log === "string" && SAFE_PATH.test(log) ? path.posix.normalize(log).replace(/\/+$/, "") : "";
+  return dir && dir !== "." ? { dir, problem: null } : { dir: null, problem: `factory.log at the merge base is not a relative directory` };
+}
+
 function readFragments(root, plan, step) {
   const dir = fragmentDir(plan, step);
   const fragments = {};
@@ -558,11 +606,15 @@ export async function integrate(opts) {
   const retryable = [];
 
   let attrTree = null;
+  let decisionLog = null;
   if (!mergeBase) report.notes.push("no --merge-base, so only reviewer memory is unioned");
   else {
     const baseRef = `refs/remotes/${remote}/${mergeBase}`;
     if (fetch) git(root, ["fetch", "-q", remote, `+refs/heads/${mergeBase}:${baseRef}`]);
     attrTree = git(root, ["rev-parse", "-q", "--verify", `${baseRef}^{commit}`]).out || null;
+    const log = attrTree ? decisionLogAt(root, attrTree) : { dir: null, problem: null };
+    decisionLog = log.dir;
+    if (log.problem) report.notes.push(`no branch is checked for decision records: ${clean(log.problem, 300)}`);
     const memory = readMemoryDir(root, baseRef);
     report.memory = memory.dir;
     if (memory.problem) report.notes.push(`only reviewer memory is unioned: ${clean(memory.problem, 300)}`);
@@ -646,6 +698,16 @@ export async function integrate(opts) {
         "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }
+    const logged = decisionLog ? decisionLogFiles(root, ref, decisionLog, [attrTree]) : null;
+    if (logged && (logged.error || logged.files.length)) {
+      const reason = logged.error ? `the decision records it changes could not be listed (${clean(logged.error)})`
+        : `it changes ${listed(logged.files)}, under factory.log, which only the decision relay and the factory write`;
+      report.steps.push({ step, status: "refused", reason });
+      escalate(escalationEntry(step, `Merging ${worker} was refused: ${reason}.`,
+        [logged.error ? `A — find why ${worker}'s history cannot be read here, then ${redispatch}` : `A — drop those commits from ${worker}, then ${redispatch}`, `B — review the records, merge ${worker} into ${branch} by hand, and stamp Step ${step}`],
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
+      continue;
+    }
     const pre = git(root, ["rev-parse", "HEAD"]).out;
     const merged = mergeStep(root, ref, `integrate: merge ${worker} (Step ${step})`, idArgs, { memoryDir: report.memory, attrTree, additions: { plan } });
     if (merged.status !== "merged") {
@@ -662,6 +724,16 @@ export async function integrate(opts) {
       report.steps.push({ step, status: "refused", reason });
       escalate(escalationEntry(step, `Merging ${worker} was undone: ${reason}.`,
         [`A — drop the attributes change from ${worker}, then ${redispatch}`, `B — review the attributes change, merge ${worker} into ${branch} by hand, and stamp Step ${step}`],
+        "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
+      continue;
+    }
+    const rewritten = decisionLog ? mergedDecisionLog(root, pre, decisionLog, attrTree) : null;
+    if (rewritten && (rewritten.error || rewritten.files.length)) {
+      if (git(root, ["reset", "-q", "--hard", pre]).code !== 0) throw new Error(`cannot undo the merge of ${worker}: git reset --hard ${pre} failed`);
+      const reason = rewritten.error ? `the decision records it changed could not be listed (${clean(rewritten.error)})` : `its merge deletes or changes ${listed(rewritten.files)}, under factory.log, which only the decision relay and the factory write`;
+      report.steps.push({ step, status: "refused", reason });
+      escalate(escalationEntry(step, `Merging ${worker} was undone: ${reason}.`,
+        [`A — drop the change to those records from ${worker}, then ${redispatch}`, `B — review the records, merge ${worker} into ${branch} by hand, and stamp Step ${step}`],
         "A", `Step ${step}'s work stays on ${worker}, unmerged`, null, "conflict"));
       continue;
     }

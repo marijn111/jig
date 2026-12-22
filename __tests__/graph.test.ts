@@ -668,7 +668,7 @@ describe("anvil-graph workflow", () => {
     expect(runs("publish")).toContain('--grade-result "$GRADE_RESULT"');
     expect(runs("publish")).toContain('gh workflow run dod-checks.yml "${args[@]}"');
     const next = steps("publish").find(s => s.name === "Dispatch the next wave");
-    expect(next?.if).toBe("${{ needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) }}");
+    expect(next?.if).toBe("${{ needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) && steps.overrule.outputs.overruled != 'true' }}");
     expect(next?.run).toContain('gh workflow run anvil-graph.yml --ref "$GITHUB_REF_NAME"');
     expect(next?.run).toContain('-f wave="$((WAVE + 1))"');
     expect(next?.env?.PRIOR_RUNS).toBe("${{ inputs.prior_runs }}");
