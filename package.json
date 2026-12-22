@@ -49,6 +49,7 @@
     "jig-report": "bin/report.mjs",
     "jig-review-artifact": "bin/review-artifact.mjs",
     "jig-session-digest": "bin/session-digest.mjs",
+    "jig-session-run": "bin/session-run.mjs",
     "jig-step-gate": "bin/step-gate.mjs",
     "jig-survey-check": "bin/survey-check.mjs",
     "jig-sync": "bin/sync-jig.mjs",
