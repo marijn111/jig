@@ -25,6 +25,7 @@
     "scripts"
   ],
   "bin": {
+    "jig-agent-record": "bin/agent-record.mjs",
     "jig-answer-chain": "bin/answer-chain.mjs",
     "jig-card": "bin/card.mjs",
     "jig-config-check": "bin/config-check.mjs",
