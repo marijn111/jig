@@ -25,6 +25,7 @@
     "scripts"
   ],
   "bin": {
+    "jig-answer-chain": "bin/answer-chain.mjs",
     "jig-card": "bin/card.mjs",
     "jig-config-check": "bin/config-check.mjs",
     "jig-conflict-class": "bin/conflict-class.mjs",
