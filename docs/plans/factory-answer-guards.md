@@ -157,7 +157,7 @@ Confirmed by the owner on 2026-12-23: two graph steps, and for #19 keep the link
 - [ ] value: `grep -qF 'opens with a marker line' CHANGELOG.md && echo FOUND || echo MISSING` ⇒ `FOUND` — the changelog records the marker and the digest · step 2
 - [ ] regression: `npx vitest run --config vitest.config.mjs --testTimeout=30000 __tests__/agentRecord.test.ts __tests__/answerChain.test.ts __tests__/agentDecision.test.ts` — recording, the chain and the overrule keep working with the digest in every bundle · step 2
 - [ ] regression: `npx vitest run --config vitest.config.mjs --testTimeout=30000 __tests__/factoryDecideWorkflow.test.ts` — the workflow's record job still records what the real chain answered; it needs bash 4 or later (`mapfile`), as on the Actions runner, and fails on macOS's bash 3.2 before and after this plan · step 2
-- [ ] human: A1 — the owner reads and merges the run's pull request and closes #16, #19, #21 and #22
+- [x] human: A1 — the owner reads and merges the run's pull request and closes #16, #19, #21 and #22
 
 ## Phased steps
 
@@ -247,7 +247,7 @@ Confirmed by the owner on 2026-12-23: two graph steps, and for #19 keep the link
 
 ## Attended follow-up (human)
 
-### A1 — Read and merge the run's pull request, and close the four issues
+### A1 — Read and merge the run's pull request, and close the four issues ✅ DONE (2026-12-23)
 - **What**: read the run's pull request into `main`, merge it, then close #16, #19, #21 and #22 with a link to the
   merge commit.
 - **Why a human**: merging into jig's `main` is the owner's call, and the graph's PR body only says
