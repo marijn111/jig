@@ -52,6 +52,45 @@
     "sandbox": null
   },
   "board": null,
+  "factory": {
+    "policy": "docs/factory-policy.md",
+    "log": "docs/decisions",
+    "neverDelegate": [
+      {
+        "class": "ci",
+        "paths": [
+          "^ci/",
+          "^\\.github/"
+        ],
+        "keywords": []
+      },
+      {
+        "class": "vendoring",
+        "paths": [
+          "^bin/vendor\\.mjs$"
+        ],
+        "keywords": []
+      },
+      {
+        "class": "role-charters",
+        "paths": [
+          "^roles/"
+        ],
+        "keywords": []
+      }
+    ],
+    "delegable": {
+      "kinds": [
+        "infra"
+      ],
+      "questionPaths": [
+        "^docs/"
+      ]
+    },
+    "budget": {
+      "sessionCeilingUsd": 5
+    }
+  },
   "reasons": {
     "ci.awsRegion": "jig's own CI assumes no AWS role: its checks are node and git only.",
     "ci.awsEnvironment": "no AWS role, so no environment to scope one to.",
