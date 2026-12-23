@@ -71,9 +71,9 @@ describe("config-check on this repository", () => {
 
   it("names every adapter the core calls, and the schema lists the same keys", () => {
     const schema = JSON.parse(readFileSync(join(JIG, "config.schema.json"), "utf8"));
-    const schemaKeys = (["ci", "plan", "memory", "verify", "report", "sync", "guard", "review", "design"] as const).flatMap(section => Object.keys(schema.properties[section].properties).map(k => `${section}.${k}`)).concat("board");
+    const schemaKeys = (["ci", "plan", "memory", "verify", "report", "sync", "guard", "review", "design", "factory"] as const).flatMap(section => Object.keys(schema.properties[section].properties).map(k => `${section}.${k}`)).concat("board");
     expect(schemaKeys.sort()).toEqual(ADAPTERS.map(a => a.key).sort());
-    for (const section of ["ci", "plan", "memory", "verify", "report", "sync", "guard", "review", "design"]) {
+    for (const section of ["ci", "plan", "memory", "verify", "report", "sync", "guard", "review", "design", "factory"]) {
       const optional = ADAPTERS.filter(a => a.optional && a.key.startsWith(`${section}.`)).map(a => a.key.slice(section.length + 1));
       expect(schema.properties[section].required.sort()).toEqual(Object.keys(schema.properties[section].properties).filter(k => !optional.includes(k)).sort());
     }
@@ -343,7 +343,7 @@ describe("config-check findings", () => {
 
   it("lets only the adapters nothing renders be null, each with a reason", () => {
     const root = project();
-    expect(ADAPTERS.filter(a => a.nullable).map(a => a.key)).toEqual(["ci.awsRegion", "ci.awsEnvironment", "ci.autoDispatch", "report.prTemplate", "sync.overlays", "board", "guard.sandbox", "design.capture", "review.cross"]);
+    expect(ADAPTERS.filter(a => a.nullable).map(a => a.key)).toEqual(["ci.awsRegion", "ci.awsEnvironment", "ci.autoDispatch", "report.prTemplate", "sync.overlays", "board", "guard.sandbox", "design.capture", "factory.policy", "factory.log", "factory.neverDelegate", "factory.delegable", "factory.uiPaths", "factory.budget", "review.cross"]);
     expect(errorsOf(withValue("guard.sandbox", null), root)).toEqual(["guard.sandbox reason"]);
     expect(errorsOf(withValue("design.capture", null), root)).toEqual(["design.capture reason"]);
     expect(check(withValue("reasons", { "design.capture": "No design rounds yet." }, withValue("design.capture", null)), root)).toEqual({ errors: [], warnings: [] });

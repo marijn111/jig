@@ -8,6 +8,8 @@
  * Sources → targets:
  *   jig/commands/*.md   → .claude/commands/   (slots filled, tokens substituted, header inserted)
  *   jig/agents/*.md     → .claude/agents/     (same)
+ *   jig/roles/*.md      → .jig/roles/         (same, and only while jig.config.json `factory.policy` is on: a role is
+ *                         a factory session's charter, which Claude Code must not load as a subagent)
  *   jig/skills/<name>/  → .claude/skills/<name>/ (whole directory; SKILL.md as above, other files byte-for-byte;
  *                         OS and editor junk such as .DS_Store or swap files is skipped on both sides)
  *   jig/ci/*.yml|yaml   → <jig.config.json ci.outputDir>/ (every `{{models.*}}` / `{{config.*}}` token rendered)
@@ -24,7 +26,7 @@
  * `# jig:requires <path>` is not rendered while that key is absent, null or `false` (so a copy it rendered before is
  * removed), and the line itself never renders.
  *
- * Slots: in a command, an agent or a SKILL.md, the lines between `<!-- jig:slot <name> -->` and `<!-- /jig:slot -->`
+ * Slots: in a command, an agent, a role or a SKILL.md, the lines between `<!-- jig:slot <name> -->` and `<!-- /jig:slot -->`
  * are a generic default. The overlay at the same path under jig.config.json `sync.overlays` (`commands/anvil.md`, …)
  * holds the project's own text for any of them, as slots too; the markers never render. An overlay slot or file that
  * no source has is a render error.
@@ -155,12 +157,13 @@ export function requiredKey(text) {
   return REQUIRES_LINE.exec(text.split("\n", 1)[0])?.[1] ?? null;
 }
 
+/** True when a switch's value in a config (else DEFAULTS) is absent, null or `false`. */
+const off = value => value === undefined || value === null || value === false;
+
 /** True when `text` names a required key whose value in `config` (else DEFAULTS) is absent, null or `false`. */
 function switchedOff(text, config) {
   const key = requiredKey(text);
-  if (key === null) return false;
-  const value = configValue(config, key);
-  return value === undefined || value === null || value === false;
+  return key !== null && off(configValue(config, key));
 }
 
 export function renderWorkflow(text, ctx, source) {
@@ -310,6 +313,13 @@ export function plan(root, { fs = nodeFs } = {}) {
     }
   }
 
+  const factory = !off(configValue(ctx.config, "factory.policy"));
+  if (factory) {
+    for (const abs of listFiles(fs, path.join(jig, "roles"))) {
+      if (path.dirname(abs) === path.join(jig, "roles") && abs.endsWith(".md")) add(abs, path.join(".jig", "roles", path.basename(abs)), renderDoc);
+    }
+  }
+
   const skillsDir = path.join(jig, "skills");
   if (fs.existsSync(skillsDir)) {
     for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -322,7 +332,9 @@ export function plan(root, { fs = nodeFs } = {}) {
     }
   }
   for (const rel of overlays.keys()) {
-    if (!usedOverlays.has(rel)) errors.push(`${overlayDir}/${rel}: no jig source renders it (jig/${rel} is not a command, an agent or a skill's SKILL.md)`);
+    if (usedOverlays.has(rel)) continue;
+    if (!factory && rel.startsWith("roles/")) errors.push(`${overlayDir}/${rel}: roles render only while factory.policy is set`);
+    else errors.push(`${overlayDir}/${rel}: no jig source renders it (jig/${rel} is not a command, an agent, a role or a skill's SKILL.md)`);
   }
 
   const templates = listFiles(fs, path.join(jig, "ci")).filter(abs => /\.ya?ml$/.test(abs) && path.dirname(abs) === path.join(jig, "ci"));

@@ -133,7 +133,7 @@ describe("metrics.mjs: the Retried attempts column", () => {
     expect(r.orchestration_source).toBe("jobs");
     expect(r.notes).toContain("the worker job of step 2 in 111 ended without run logs, so its 28.0 min count as plumbing under Retried attempts");
     expect(r.notes.some(n => n.includes("split between feature work and plumbing is unknown"))).toBe(false);
-    expect(markdownRow(r)).toBe("| t | graph | 2/2 | 60.0 | 0.0 | 0.0 | 32.0 | 50% | 1 (28.0 min lost) | 2/2 (100%) | — | $20.00 | $10.00 | 35.0 |");
+    expect(markdownRow(r)).toBe("| t | graph | 2/2 | 60.0 | 0.0 | 0.0 | 32.0 | 50% | 1 (28.0 min lost) | 2/2 (100%) | — | — | $20.00 | $10.00 | 35.0 |");
   });
 
   it("counts a run whose only worker died without run logs, and still leaves the split unknown for a worker that passed without them", () => {

@@ -1,5 +1,83 @@
 # Changelog
 
+## Unreleased
+
+- **An agent can answer a stopped run's delegable questions.** A new optional template, `factory-decide.yml`
+  (`# jig:requires factory.policy`), runs on a `workflow_dispatch` with one input, `issue`. Its `answer` job
+  (`contents: read`, `issues: read`) reads the newest blocked report on the issue, pins `jig/bin`, the config, the
+  charters, the policy and the decision records from the default branch and the plan from the run's base branch,
+  reads the run branch's open escalations as cards and runs the agents on the delegable ones. Its `record` job holds
+  the write token, runs no model, takes the relay's lock, re-derives the cards, records only what still holds,
+  commits the plan and the records to `anvil/<slug>`, posts one comment per answer or referral, and then posts the
+  next blocked report or dispatches the stopped wave. Both jobs skip while the repository variable `JIG_PAUSE` is
+  set, and do nothing while the issue carries `jig-overruled`. The README's "Decisions by an agent"
+  says what it needs. **Migration:** none until a project adds a `factory`
+  section. To switch it on: write the policy, add the section, run `sync:jig` (which renders `factory-decide.yml`
+  and `.jig/roles/`, and re-renders `anvil-graph.yml`), and land it all on the default branch (attended). Keep
+  `CLAUDE_CODE_OAUTH_TOKEN` a repository secret.
+- **A `factory` section in the config.** Six optional, nullable adapters: `factory.policy` (a file),
+  `factory.log` (a directory), `factory.neverDelegate` (`{ class, paths, keywords }` rules, case-insensitive),
+  `factory.delegable` (`{ kinds, questionPaths }`, `kinds` holding at most `infra`; `questionPaths` matched as
+  written), `factory.uiPaths` (case-insensitive) and `factory.budget` (`{ sessionCeilingUsd }`, above 0 and at most
+  50). config-check refuses a section that sets some of `policy`, `log`, `neverDelegate`, `delegable` and `budget`
+  but not all five (`uiPaths` may be left out), a rule class jig gives a card
+  itself (`RESERVED_CLASSES`), a bad regex, and a `factory.log` inside `.git`, `.github`, `.jig`, `jig`, `.claude` or
+  `.anvil-runs` or overlapping `plan.dir` or `memory.dir` (`factoryLogProblem`). **Migration:** none.
+- **`decide.mjs` records an agent's answer, and a person overrules it.** Each escalation gains a selector,
+  `<sel>`, and a card id, `<slug>-s<step>-<sel>` (`cardId`). An agent answer, which only `agent-record.mjs` writes,
+  closes the entry it names with `status: decided <L> by agent:<role> (<date>)` and adds
+  `### Decision (Step N) — Agent (<role>): …` with its reasoning and reviews, every model-written field kept on its
+  line. A person's `/decide N X card:<sel> [note]` acts on that entry, open or agent-closed; without a selector,
+  `/decide N X` answers the step's first open entry as before, and overrules only when the step has none and one
+  agent answer stands. An overrule adds an `Overrules` line and reports `overruled: true`, and with `--log <dir>` it
+  marks the card's decision record `overruled`. A note that names a card anywhere but as its first word is refused,
+  and so is the agent's own letter. `agentActor(status)` reads the role from an agent-closed status. The PR body's
+  heading becomes `### Decisions (N autonomous, M by an agent, K by a human)` with an "Answered by an agent" list, and
+  the metrics table gains an "Agent decisions" column. `design-round.mjs` still takes only a `— Human:` decision.
+  **Migration:** none; a plan with no agent answer reads as before, with `0 by an agent`.
+- **Four role charters, rendered only for a factory.** `roles/pm.md`, `roles/po-review.md`,
+  `roles/tech-review.md` and `roles/designer.md`, each with Read, Grep and Glob only, render to `.jig/roles/`, which
+  Claude Code does not load, only while `factory.policy` is set. Overlays live at `<sync.overlays>/roles/<name>.md`
+  (slots `product-context`, `never-delegated` and `design-system`); one while `factory.policy` is unset is a render
+  error. `roles` joins the vendored core. **Migration:** none.
+- **`card.mjs` (`jig-card`) reads a plan's open escalations as cards and classifies them.** Never-delegated rules
+  first, then a `see:` link, an existing decision record, the cap of two agent answers a step, and a letter, digit,
+  mark, symbol or space outside ASCII or an invisible character, each a person's; then an `infra` card with a plain
+  dispatch option, or a `question` card whose every path is in `questionPaths` with an option that opens with one of
+  twelve branch-local verbs and holds nothing `handsOrWait` lists. jig's own "did not finish" and "DoD grade … did
+  not finish" entries, and every `conflict` and `dod-red` card, go to a person. **Migration:** none.
+- **`session-run.mjs` (`jig-session-run`) runs one confined role session.** `claude -p --restricted` with
+  `--add-dir` for the pinned inputs, hooks off, `--permission-mode dontAsk`, the charter's read tools plus
+  `StructuredOutput`, `--strict-mcp-config`, `--json-schema`, the charter's turns and effort, `--max-budget-usd`
+  (required), `--no-session-persistence` and a wall-clock timeout. It refuses an answer holding a protected token in
+  any of six encodings, and writes a `kind: "session"` cost row to `--row-out`, never to `metrics.jsonl`.
+  **Migration:** none.
+- **`answer-chain.mjs` (`jig-answer-chain`) runs the PM and the reviewers.** The PM answers or refers;
+  `po-review`, `tech-review` and, on a UI card, `designer` attack the answer; one revision, then a referral. At most
+  two agent answers a step, at most eight sessions a card, none within two minutes of the deadline; the PM reads up
+  to 20 earlier `answered` and `overruled` records as precedent. **Migration:** none.
+- **`agent-record.mjs` (`jig-agent-record`) records what holds.** It re-derives the cards from the plan and the
+  default branch's config, records an answer only on a card still open and delegable, with a pickable letter and a
+  `pass` from every reviewer the card needs, writes one decision record per answered card, and per referral the
+  agents judged, into `factory.log` (never over an existing one), and writes one comment body per answer or
+  referral, with the `/decide <step> <letter> card:<sel>` lines that overrule or answer it. **Migration:** none.
+- **No worker path to a decision.** The guardrail's new `decide-run` rule denies a headless worker `decide.mjs`,
+  `jig-decide`, `agent-record.mjs` and `jig-agent-record`, and its `decision-log` rule a write under `factory.log`.
+  integrate refuses a step branch whose own commits or whose merge touch the merge base's `factory.log`, and the
+  fold refuses a fragment holding a `— Human:` or `— Agent (` decision heading. `anvil-headless` tells a worker to
+  open an option the next worker can carry out with the change itself, and to word any other plainly.
+  **Migration:** none.
+- **The relay marks an overrule.** When a person's `/decide` overrules an agent answer, `decision-relay.yml`
+  commits the rewritten record with the plan (it passes `--log` on every `/decide` while the default branch's
+  `factory.log` is a plain directory in the checkout), labels the issue `jig-overruled`, comments what happens
+  next, posts the next blocked report while questions remain, and never dispatches. A person's ordinary answer
+  removes the label before it dispatches. **Migration:** re-render `decision-relay.yml` (attended).
+- **The graph starts the factory and stops on an overrule.** With `factory.policy` set, the report job dispatches
+  `factory-decide.yml` on a blocked run, and publish, which gains `issues: write`, reads `jig-overruled` just before
+  it would dispatch a retry or the next wave: with the label it dispatches neither, comments, and removes the label.
+  Without a factory section the graph behaves as before, but its two dispatch conditions gain a check that is then
+  always true, so the render changes. **Migration:** re-render `anvil-graph.yml` (attended).
+
 ## 0.3.0 (2026-12-20)
 
 - **A merged plan can start its own graph run.** A new optional adapter, `ci.autoDispatch`, is a flag: config-check

@@ -45,6 +45,7 @@
  *                  a note says how many did, and the figure is kept as the rows give it.
  *   human          `### Decision (Step N) — Human:` entries in the plan's decisions chapter, and its open
  *                  escalations.
+ *   agent          `### Decision (Step N) — Agent (<role>):` entries in the plan's decisions chapter.
  * `dod/step-<N>.json` gives a step's last termination decision; `.sessions.json`/`.bounces.json` are skipped.
  *
  * Review rounds, models and context, per step: every verdict of the step, grouped by the worker session that ran
@@ -75,7 +76,7 @@ import { slugOf } from "./dod-stop-gate.mjs";
 import { parsePlan } from "./plan-lint.mjs";
 import { VERDICTS } from "./review-artifact.mjs";
 
-export const COLUMNS = ["Run", "Mode", "Steps", "Feature min", "Review min", "Repair min", "Orchestration min", "Plumbing share", "Retried attempts", "First-pass DoD", "Human decisions", "Cost USD", "Median step USD", "Median step min"];
+export const COLUMNS = ["Run", "Mode", "Steps", "Feature min", "Review min", "Repair min", "Orchestration min", "Plumbing share", "Retried attempts", "First-pass DoD", "Human decisions", "Agent decisions", "Cost USD", "Median step USD", "Median step min"];
 export const KILL_SHARE = 0.5;
 export const KILL_RUNS = 3;
 export const MAX_DEPTH = 4;
@@ -89,6 +90,7 @@ const SESSIONS_FILE = /^step-(\d+)\.sessions\.jsonl$/;
 const CLEAN_VERDICTS = new Set(["PASS", "CHANGES_REQUESTED"]);
 const JOBS_FILE = /^jobs(-[A-Za-z0-9._-]+)?\.json$/;
 const HUMAN = /^### Decision \(Step \d+\) — Human:/;
+const AGENT = /^### Decision \(Step \d+\) — Agent \(/;
 const GRAPH_JOB = /^step \d+ \/ (worker|push|cloud)$/;
 const WORK_JOB = /^(?:step (\d+) \/ (?:worker|cloud)|loop)$/;
 const DEAD = new Set(["failure", "cancelled", "timed_out"]);
@@ -527,14 +529,19 @@ function modelCost(row) {
   return out.size ? out : null;
 }
 
-/** How many `### Decision (Step N) — Human:` entries the plan's decisions chapter holds. */
-export function humanDecisions(text) {
+function decisionCount(text, heading) {
   const { lines, chapters } = parsePlan(text);
   const at = chapters.findIndex(c => c.key === "decisions");
   if (at === -1) return 0;
   const body = lines.slice(chapters[at].line, at + 1 < chapters.length ? chapters[at + 1].line - 1 : lines.length);
-  return body.filter(l => HUMAN.test(l)).length;
+  return body.filter(l => heading.test(l)).length;
 }
+
+/** How many `### Decision (Step N) — Human:` entries the plan's decisions chapter holds. */
+export const humanDecisions = text => decisionCount(text, HUMAN);
+
+/** How many `### Decision (Step N) — Agent (<role>):` entries the plan's decisions chapter holds. */
+export const agentDecisions = text => decisionCount(text, AGENT);
 
 /**
  * The figures for one run, from collectRun()'s output and the plan text (or null).
@@ -820,6 +827,7 @@ export function computeRun(run, { label = "run", planText = null } = {}) {
     review_verdicts: reviewVerdicts,
     cross_review: crossTotals((run.cross ?? new Map()).values()),
     human_decisions: planText === null ? null : humanDecisions(planText),
+    agent_decisions: planText === null ? null : agentDecisions(planText),
     open_escalations: planText === null ? null : openEscalations(planText).length,
     cost_usd: costSeen ? Math.round(cost * 100) / 100 : null,
     cost_complete: costSeen && costKnown,
@@ -880,6 +888,7 @@ export function pool(runs, label) {
     feature_lower_bound: false,
     orchestration_source: measured.every(r => r.orchestration_source === "jobs") ? "jobs" : "run logs",
     human_decisions: null,
+    agent_decisions: null,
     cost_usd: costs.length ? Math.round(sum(costs) * 100) / 100 : null,
     cost_complete: costs.length === runs.length && runs.every(r => r.cost_complete),
     median_step_cost_usd: null,
@@ -907,6 +916,7 @@ export function markdownRow(r) {
     retriedCell(r),
     r.first_pass_rate === null ? "—" : `${r.steps.first_pass}/${r.steps.attempted} (${pct(r.first_pass_rate)})`,
     r.human_decisions === null || r.human_decisions === undefined ? "—" : String(r.human_decisions),
+    r.agent_decisions === null || r.agent_decisions === undefined ? "—" : String(r.agent_decisions),
     r.cost_usd === null ? "—" : `${r.cost_complete ? "" : "≥ "}$${r.cost_usd.toFixed(2)}`,
     r.median_step_cost_usd === null ? "—" : `$${r.median_step_cost_usd.toFixed(2)}`,
     fmt(r.median_step_min),

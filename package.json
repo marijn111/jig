@@ -25,6 +25,9 @@
     "scripts"
   ],
   "bin": {
+    "jig-agent-record": "bin/agent-record.mjs",
+    "jig-answer-chain": "bin/answer-chain.mjs",
+    "jig-card": "bin/card.mjs",
     "jig-config-check": "bin/config-check.mjs",
     "jig-conflict-class": "bin/conflict-class.mjs",
     "jig-cross-review": "bin/cross-review.mjs",
@@ -48,6 +51,7 @@
     "jig-report": "bin/report.mjs",
     "jig-review-artifact": "bin/review-artifact.mjs",
     "jig-session-digest": "bin/session-digest.mjs",
+    "jig-session-run": "bin/session-run.mjs",
     "jig-step-gate": "bin/step-gate.mjs",
     "jig-survey-check": "bin/survey-check.mjs",
     "jig-sync": "bin/sync-jig.mjs",

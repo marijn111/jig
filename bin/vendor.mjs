@@ -33,7 +33,7 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const TOP_NAME = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,255}$/;
 export const ALWAYS_EXCLUDED = [COPY_DIR, LOCK_PATH, CONFIG_PATH];
 const KEPT = ["bin/vendor.mjs", "bin/sync-jig.mjs", "bin/guardrail.mjs", "hooks/hooks.json"];
-const CORE = new Set([".claude-plugin", "agents", "bin", "ci", "cloud", "commands", "config.schema.json", "driver", "hooks", "live", "package.json", "routines", "skills", "versions.json"]);
+const CORE = new Set([".claude-plugin", "agents", "bin", "ci", "cloud", "commands", "config.schema.json", "driver", "hooks", "live", "package.json", "roles", "routines", "skills", "versions.json"]);
 
 function git(root, args) {
   const res = spawnSync("git", ["--no-replace-objects", ...args], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 });

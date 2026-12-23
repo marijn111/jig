@@ -75,10 +75,10 @@ describe("metrics.mjs on the fixture run logs", () => {
     expect(clean.out.split("\n")).toEqual([
       `| ${COLUMNS.join(" | ")} |`,
       `| ${COLUMNS.map(() => "---").join(" | ")} |`,
-      "| clean | graph | 2/2 | 70.0 | 0.0 | 0.0 | 29.0 | 29% | — | 2/2 (100%) | 0 | $27.75 | $13.88 | 39.0 |",
+      "| clean | graph | 2/2 | 70.0 | 0.0 | 0.0 | 29.0 | 29% | — | 2/2 (100%) | 0 | 0 | $27.75 | $13.88 | 39.0 |",
     ]);
     const repair = run(["--fixture", REPAIR, "--format=md"]);
-    expect(repair.out.split("\n")[2]).toBe("| repair | graph | 3/3 | 75.0 | 0.0 | 15.0 | 52.0 | 47% | — | 1/3 (33%) | 1 | $41.00 | $13.00 | 35.0 |");
+    expect(repair.out.split("\n")[2]).toBe("| repair | graph | 3/3 | 75.0 | 0.0 | 15.0 | 52.0 | 47% | — | 1/3 (33%) | 1 | 0 | $41.00 | $13.00 | 35.0 |");
   });
 
   it("words the kill line for a share over the threshold and for a lower bound under it", () => {
@@ -162,7 +162,7 @@ describe("metrics.mjs edge cases", () => {
     expect(r.cost_usd).toBe(11);
     expect(r.median_step_min).toBe(29);
     expect(r.notes).toContain("1 run-log entry could not be read");
-    expect(markdownRow(r)).toBe("| t | sequential | 1/1 | 10.0 | 0.0 | 12.0 | ≥ 17.0 | ≥ 74% | — | 0/1 (0%) | — | $11.00 | $9.00 | 29.0 |");
+    expect(markdownRow(r)).toBe("| t | sequential | 1/1 | 10.0 | 0.0 | 12.0 | ≥ 17.0 | ≥ 74% | — | 0/1 (0%) | — | — | $11.00 | $9.00 | 29.0 |");
   });
 
   it("reads a cloud step from its cloud record, skips the dod sidecars, and leaves its cost open", () => {
@@ -225,7 +225,7 @@ describe("metrics.mjs edge cases", () => {
     expect(r.steps).toEqual({ attempted: 2, done: 1, first_pass: 1 });
     expect(r.notes).toContain("a step's first session left no duration, so the split between feature work and plumbing is unknown");
     expect(r.notes).toContain("the cost is a lower bound: a cloud session, an unreadable session or an interrupted step left no figure");
-    expect(markdownRow(r)).toBe("| t | graph | 1/2 | ≥ 35.0 | ≥ 0.0 | 0.0 | — | — | — | 1/2 (50%) | — | ≥ $12.00 | $12.00 | 195.0 |");
+    expect(markdownRow(r)).toBe("| t | graph | 1/2 | ≥ 35.0 | ≥ 0.0 | 0.0 | — | — | — | 1/2 (50%) | — | — | ≥ $12.00 | $12.00 | 195.0 |");
     const unread = fresh();
     write(unread, "demo/metrics.jsonl", stepRow(1, at(10, 0), at(10, 30), 30, [session("initial", null, null), session("grade", 5, 1)]));
     expect(runOf(unread)).toMatchObject({ plumbing_share: null, feature_lower_bound: true, minutes: { feature: 0, repair: 5 } });
@@ -341,7 +341,7 @@ describe("metrics.mjs edge cases", () => {
     expect(r.plumbing_share).toBeNull();
     expect(r.first_pass_rate).toBeNull();
     expect(r.notes).toContain("no run logs found, so only the jobs' time is known");
-    expect(markdownRow(r)).toBe("| t | sequential | 0/0 | — | — | — | 2.0 | — | — | — | — | — | — | — |");
+    expect(markdownRow(r)).toBe("| t | sequential | 0/0 | — | — | — | 2.0 | — | — | — | — | — | — | — | — |");
   });
 
   it("treats jobs that cover less than the run logs as a lower bound", () => {
@@ -458,7 +458,7 @@ Ship the demo.
     const body = readFileSync(join(root, "out/body.md"), "utf8").trimEnd().split("\n");
     const at = body.indexOf("### Harness metrics");
     expect(at).toBeGreaterThan(0);
-    expect(body.slice(at + 2, at + 5)).toEqual([`| ${COLUMNS.join(" | ")} |`, `| ${COLUMNS.map(() => "---").join(" | ")} |`, "| wave 2 | graph | 2/2 | 70.0 | 0.0 | 0.0 | 29.0 | 29% | — | 2/2 (100%) | 0 | $27.75 | $13.88 | 39.0 |"]);
+    expect(body.slice(at + 2, at + 5)).toEqual([`| ${COLUMNS.join(" | ")} |`, `| ${COLUMNS.map(() => "---").join(" | ")} |`, "| wave 2 | graph | 2/2 | 70.0 | 0.0 | 0.0 | 29.0 | 29% | — | 2/2 (100%) | 0 | 0 | $27.75 | $13.88 | 39.0 |"]);
     expect(body[at + 6]).toContain("They cover this Actions run only (wave 2)");
     expect(body[body.length - 1]).toMatch(/^Plan `docs\/plans\/demo.md` on `anvil\/demo` · \[run\]\(.*\) · Refs #7$/);
     const metrics = JSON.parse(readFileSync(join(root, "out/metrics.json"), "utf8"));
@@ -499,7 +499,7 @@ Ship the demo.
     write(root, "records/jobs.json", { jobs: [job("step 1 / cloud", at(10, 4), at(10, 46), 1), job("step 2 / worker", at(10, 4), at(10, 31), 2)] });
     expect(reportMain(["--plan", "docs/plans/demo.md", "--root", root, "--records", "records", "--wave", "1", "--out", "body.md", "--format=verdict"], { out: () => {}, err: () => {}, env: {} })).toBe(0);
     const body = readFileSync(join(root, "body.md"), "utf8");
-    expect(body).toContain("| wave 1 | cloud | 2/2 | 60.0 | 0.0 | 0.0 | 9.0 | 13% | — | 2/2 (100%) | 0 | ≥ $8.00 |");
+    expect(body).toContain("| wave 1 | cloud | 2/2 | 60.0 | 0.0 | 0.0 | 9.0 | 13% | — | 2/2 (100%) | 0 | 0 | ≥ $8.00 |");
     expect(body).toContain("`≥` marks a lower bound; the notes say why.");
     expect(body).toContain("- the cost is a lower bound: a cloud session, an unreadable session or an interrupted step left no figure");
   });

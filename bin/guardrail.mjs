@@ -16,6 +16,10 @@
  *   attributes-write any write to a .gitattributes, at any depth; pin-write any write into, or delete holding, JIG_HOOK_ROOT.
  *   git-objects     any write under .git/objects/ or to .git/commondir, or a delete of .git: the pin is rebuilt from them.
  *   step-file       a write to .jig/current-step.json once it exists (a worker may create it, not re-point it).
+ *   decide-run      running decide.mjs / jig-decide or agent-record.mjs / jig-agent-record (by node, npx, npm exec or
+ *                   directly): a decision is recorded by the relay or the factory, never by a step worker.
+ *   decision-log    any write under jig.config.json `factory.log`, or a delete holding it (a project with no
+ *                   factory, or a config that cannot be read, has no such rule).
  *   dod-edit        a Write/Edit that changes a plan's `## Definition of Done` chapter(s): the session's plan, or
  *                   with none known any markdown file under jig.config.json `plan.dir` or the default plans dir.
  *   plan-chapter    a Write/Edit that changes the plan's `## Residuals` or `## Autonomous Decisions` chapter
@@ -35,7 +39,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { CONFIG_PATH, DEFAULTS, checkSandboxGuard, configValue, loadConfig } from "./config-check.mjs";
+import { CONFIG_PATH, DEFAULTS, SAFE_PATH, checkSandboxGuard, configValue, loadConfig } from "./config-check.mjs";
 import { parsePlan } from "./plan-lint.mjs";
 
 export const CURRENT_STEP_PATH = ".jig/current-step.json";
@@ -435,6 +439,117 @@ export function isForcePush(args) {
 
 const stripVersion = bin => bin.replace(/(.)@[^/@]*$/, "$1");
 
+const DECISION_BINS = ["decide.mjs", "jig-decide", "agent-record.mjs", "jig-agent-record"];
+const LAUNCHERS = new Set(["npx", "bunx", "pnpm", "yarn", "npm"]);
+const NODE_INLINE = /^(?:-[a-z]*[cep][a-z]*|--(?:check|eval|print)(?:=.*)?)$/;
+const NODE_VALUE = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type", "--env-file", "--env-file-if-exists", "--title", "--watch-path", "--inspect-port", "--redirect-warnings", "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern"]);
+const SCRIPT_FILE = /\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/i;
+
+/** The recording bin `word` names, a glob or brace list that may expand to one included; with `computed`, a name built from a variable counts. */
+function decisionBin(word, { computed = false } = {}) {
+  if (typeof word !== "string" || word === "") return null;
+  for (const one of braceWords(stripVersion(word))) {
+    const base = path.basename(one);
+    const hit = DECISION_BINS.find(name => base === name || (/[*?[]/.test(base) && segMatches(base, name)));
+    if (hit) return hit;
+    if (computed && /[$`]/.test(base)) return `a script named by a variable (${base})`;
+  }
+  return null;
+}
+
+/** For a launcher's words (npx, npm exec, pnpm, yarn, bunx): `{ hit }` when its flags or call string run a recording bin, else `{ rest }` from its program on, or null when it runs none. */
+function launched(w, depth) {
+  const npm = path.basename(w[0]) === "npm";
+  let exec = !npm;
+  let maybeValue = false;
+  const call = body => {
+    for (const seg of segments(body ?? "", depth + 1)) {
+      const hit = decisionProgram(seg.words, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  for (let k = 1; k < w.length; k++) {
+    const a = w[k];
+    if (a === "--") return { rest: w.slice(k + 1) };
+    if (a === "-c" || a === "--call" || /^-[a-z]*c[a-z]*$/.test(a) || a.startsWith("--call=")) {
+      const hit = call(a.startsWith("--call=") ? a.slice("--call=".length) : w[++k]);
+      if (hit) return { hit };
+      maybeValue = false;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      maybeValue = !a.includes("=");
+      continue;
+    }
+    if (!exec) {
+      if (a === "exec" || a === "x") exec = true;
+      else if (!maybeValue) return null;
+      maybeValue = false;
+      continue;
+    }
+    if (maybeValue) {
+      maybeValue = false;
+      const hit = decisionBin(a);
+      if (hit) return { hit };
+      continue;
+    }
+    if (a === "dlx" || a === "exec") continue;
+    return { rest: w.slice(k) };
+  }
+  return null;
+}
+
+/** The script a `node` command runs, as a recording bin it names, or null; an option's value is skipped unless it names a script file. */
+function nodeScript(w) {
+  let maybeValue = false;
+  for (let k = 1; k < w.length; k++) {
+    const a = w[k];
+    if (a === "--") return decisionBin(w[k + 1], { computed: true });
+    if (NODE_INLINE.test(a)) return null;
+    if (a.startsWith("-")) {
+      if (NODE_VALUE.has(a)) k++;
+      maybeValue = !NODE_VALUE.has(a) && !a.includes("=");
+      continue;
+    }
+    const hit = decisionBin(a, { computed: true });
+    if (hit || !maybeValue || SCRIPT_FILE.test(a)) return hit;
+    maybeValue = false;
+  }
+  return null;
+}
+
+/**
+ * The recording bin a segment executes (decide.mjs, agent-record.mjs or their package bins), or null; a file it only
+ * reads or checks is none, and so is code node reads from `-e`, `-p` or stdin (decision 12's accepted bypass).
+ * Throws the parser's errors for a call string nested or braced past its limits.
+ */
+export function decisionProgram(words, depth = 0) {
+  const head = words.filter(x => !ASSIGNMENT.test(x));
+  if (head[0] === "command" && /^-[a-zA-Z]*[vV]/.test(head[1] ?? "")) return null;
+  let w = unwrap(words);
+  if (LAUNCHERS.has(path.basename(w[0] ?? ""))) {
+    const run = launched(w, depth);
+    if (!run) return null;
+    if (run.hit) return run.hit;
+    w = run.rest;
+  }
+  if (/^node(?:js)?$/.test(path.basename(stripVersion(w[0] ?? "")))) return nodeScript(w);
+  return decisionBin(w[0]);
+}
+
+/** jig.config.json `factory.log` at `root`, normalized; null when it names none or the config cannot be read. Never throws. */
+export function decisionLogDir(root) {
+  try {
+    const log = configValue(loadConfig(root), "factory.log");
+    if (typeof log !== "string" || !SAFE_PATH.test(log)) return null;
+    const dir = path.posix.normalize(log).replace(/\/+$/, "");
+    return dir && dir !== "." ? dir : null;
+  } catch {
+    return null;
+  }
+}
+
 /** jig.config.json `guard.sandbox`, compiled; null when the project declares none, or its config is unreadable or invalid. */
 export function sandboxRule(root) {
   let g;
@@ -583,7 +698,7 @@ export function writeTargets(seg, dir = process.cwd(), root = dir) {
     (cmd === "find" && raw.some(a => a === "-delete" || FIND_EXEC.has(a))) || GIT_WRITES.has(gitCommand(raw, [])?.sub);
   const w = writer ? raw.flatMap(braceWords) : raw;
   const args = w.slice(1);
-  const add = (list, ancestor = false) => targets.push(...list.map(p => ({ path: p, ancestor })));
+  const add = (list, ancestor = false, holder = false) => targets.push(...list.map(p => ({ path: p, ancestor, holder })));
   const listing = d => {
     try {
       return fs.readdirSync(path.resolve(dir, d));
@@ -616,8 +731,9 @@ export function writeTargets(seg, dir = process.cwd(), root = dir) {
     const dest = t !== -1 && args[t + 1] ? args[t + 1] : inline ? inline.slice("--target-directory=".length) : optionless(args).at(-1);
     const positional = optionless(args);
     const sources = t !== -1 || inline ? positional.filter(p => p !== dest) : positional.slice(0, -1);
-    if (dest !== undefined) add([dest]);
+    if (dest !== undefined) add([dest], false, cmd === "rsync" && args.some(a => /^--del(?:ete(?:-.*)?)?$/.test(a)));
     if (dest !== undefined) into(dest, sources);
+    if (cmd === "rsync" && args.includes("--remove-source-files")) add(sources, false, true);
   } else if ((cmd === "sed" || cmd === "perl") && args.some(a => /^-[A-Za-z]*i/.test(a) || a.startsWith("--in-place"))) {
     add(optionless(args));
   } else if (cmd === "dd") add(args.filter(a => a.startsWith("of=")).map(a => a.slice(3)));
@@ -632,7 +748,7 @@ export function writeTargets(seg, dir = process.cwd(), root = dir) {
       const name = path.basename(bin);
       return WRITES_ALL.has(name) || WRITES_LAST.has(name) || (/^(?:sed|perl)$/.test(name) && rest.some(a => /^-[A-Za-z]*i/.test(a)));
     };
-    if (args.includes("-delete") || exec.some(writes)) add(roots.length ? roots : ["."]);
+    if (args.includes("-delete") || exec.some(writes)) add(roots.length ? roots : ["."], false, true);
   } else {
     const git = gitCommand(w, prefixEnv(seg.words));
     const prefixes = a => a.flatMap((x, k) => (x.startsWith("--prefix=") ? [x.slice(9)] : x === "--prefix" && k + 1 < a.length ? [a[k + 1]] : []));
@@ -665,7 +781,7 @@ export function writeTargets(seg, dir = process.cwd(), root = dir) {
       if (git.sub === "checkout-index" && prefix !== undefined) addGit([prefix || "."], true);
     }
   }
-  return targets.map(t => ({ path: tilde(t.path), ancestor: t.ancestor }));
+  return targets.map(t => ({ path: tilde(t.path), ancestor: t.ancestor, holder: t.holder ?? false }));
 }
 
 /** The directory a `cd` / `pushd` segment moves to, or undefined when the segment is not one. */
@@ -710,7 +826,25 @@ function segMatches(pattern, name) {
   }
 }
 
-/** The protected-path rule a repository-relative path (globs allowed) falls under, or null. */
+/** "under" when `parts` name factory.log or a path under it, "holds" when they name a directory holding it, else null. */
+function logRelation(parts, root) {
+  const log = root ? decisionLogDir(root) : null;
+  if (!log) return null;
+  const held = log.split("/");
+  if (!parts.slice(0, held.length).every((p, k) => segMatches(p, held[k]))) return null;
+  return parts.length >= held.length ? "under" : "holds";
+}
+
+/** Whether a repository-relative path is factory.log or holds it, so deleting what it holds can delete records. */
+export function holdsDecisionLog(rel, root) {
+  return logRelation(rel === "" || rel === "." ? [] : rel.split("/"), root) !== null;
+}
+
+/**
+ * The protected-path rule a repository-relative path (globs allowed) falls under, or null.
+ * @param {string} rel
+ * @param {{ ancestor?: boolean, root?: string | null }} [opts]
+ */
 export function protectedRule(rel, { ancestor = false, root = null } = {}) {
   const parts = rel === "" || rel === "." ? [] : rel.split("/");
   if (parts.length >= 2 && segMatches(parts[0], ".github") && segMatches(parts[1], "workflows")) return "workflow-write";
@@ -726,6 +860,8 @@ export function protectedRule(rel, { ancestor = false, root = null } = {}) {
     if (parts.length === 2 && segMatches(parts[0], ".github") && segMatches(parts[1], "workflows")) return "workflow-write";
     if (parts.length === 1 && segMatches(parts[0], ".claude")) return "settings-write";
   }
+  const log = logRelation(parts, root);
+  if (log === "under" || (log === "holds" && ancestor)) return "decision-log";
   return null;
 }
 
@@ -740,6 +876,8 @@ const REASONS = {
   "git-objects": "the pinned jig/bin and the plan's baseline are read from .git/objects (and .git/commondir points at them); a worker may not write there",
   "vendor-write": "jig is a pinned copy of the repository in jig.lock.json; change it there and run npm run jig:update in an attended session (a worker prints the BLOCKED sentinel)",
   "step-file": ".jig/current-step.json tells the gates which step and plan this session is on; once written it is not the worker's to change",
+  "decide-run": "a decision is recorded by the decision relay (a person's /decide) or the factory, never by a step worker; write the question to .jig/fragments/<slug>/s<N>/escalations.md and print the BLOCKED sentinel",
+  "decision-log": "jig.config.json `factory.log` holds the factory's decision records, written only by its record job and the relay; a worker may not write there",
   "dod-edit": "a worker may not edit its own contract: the plan's `## Definition of Done` chapter is read-only here",
   "plan-chapter": "in single-step mode residuals, decisions and escalations go to .jig/fragments/<slug>/s<N>/{residuals,decisions,escalations}.md, never to the plan's shared chapters",
   unparsed: "the command nests shells or substitutions too deeply, or expands braces into too many words, for the guardrail to check; split it into plain commands",
@@ -814,6 +952,16 @@ export function checkBash(command, { root, cwd, pin = null }) {
       continue;
     }
     if (locked && runsVendorUpdate(seg.words, dir, root)) return { rule: "vendor-write", detail: "runs jig's update" };
+    let recorder;
+    try {
+      recorder = decisionProgram(seg.words);
+    } catch (err) {
+      if (err instanceof DepthError) return { rule: "unparsed", detail: `more than ${MAX_DEPTH} levels` };
+      if (err instanceof BraceError) return { rule: "unparsed", detail: `a brace list of ${err.message}` };
+      if (err instanceof RangeError) return { rule: "unparsed", detail: "brace lists nested too deeply" };
+      throw err;
+    }
+    if (recorder) return { rule: "decide-run", detail: `runs ${recorder}` };
     const git = gitCommand(seg.words);
     if (git?.sub === "push" && isForcePush(git.args)) return { rule: "force-push", detail: "`git push` with a force flag, --mirror or a +refspec" };
     const ids = sandboxDeleteIdentifiers(seg.words, sandbox);
@@ -834,7 +982,7 @@ export function checkBash(command, { root, cwd, pin = null }) {
     }
     for (const t of targets) {
       const rel = relTo(root, dir, t.path);
-      const rule = pinRule(pin, dir, t.path, t.ancestor) ?? protectedRule(rel, { ancestor: t.ancestor, root });
+      const rule = pinRule(pin, dir, t.path, t.ancestor) ?? protectedRule(rel, { ancestor: t.ancestor, root }) ?? (t.holder && holdsDecisionLog(rel, root) ? "decision-log" : null);
       if (rule) return { rule, detail: `writes ${rel || "."}` };
     }
   }
