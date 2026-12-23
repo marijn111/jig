@@ -31,7 +31,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { CONFIG_PATH, FACTORY_REQUIRED, SAFE_PATH, checkDelegable, checkDelegationRules, configValue, isNormal, lookup, readConfigFile } from "./config-check.mjs";
-import { cardId, openEscalations } from "./decide.mjs";
+import { cardId, openEscalations, strayLink } from "./decide.mjs";
 import { filePaths, parsePlan, topLevelCodeSpans } from "./plan-lint.mjs";
 
 const FORMATS = ["json"];
@@ -181,12 +181,6 @@ function stepFiles(fieldText) {
   return unique([...filePaths(fieldText), ...skipped].flatMap(pathForms));
 }
 
-/** The link of a `see:` field anywhere in the entry's lines; the parser reads one only after `kind:` or `consequence:`. */
-function strayLink(lines, e) {
-  const m = /·\s*see\s*:\s*([^·]*)/i.exec(lines.slice(e.start, e.end + 1).join(" "));
-  return m ? m[1].trim() : null;
-}
-
 /** One card per open escalation of the plan; `plan` is its repo-relative path, which names the card's id. */
 export function cardsFromPlan(text, { plan }) {
   if (typeof plan !== "string" || !plan) throw new Error("cardsFromPlan needs the plan's path, which names each card");
@@ -194,7 +188,7 @@ export function cardsFromPlan(text, { plan }) {
   return openEscalations(text).map(e => {
     const files = e.step === 0 ? [] : steps.filter(s => s.n === e.step).flatMap(s => stepFiles(s.fields.Files?.text ?? ""));
     const paths = unique([...files, ...[e.question, ...e.options.map(o => o.text), e.consequence].flatMap(textPaths)]);
-    const card = { id: cardId(plan, e), sel: e.sel, step: e.step, kind: e.kind ?? null, question: e.question, options: e.options, recommended: e.default, consequence: e.consequence, see: e.see ?? strayLink(lines, e), paths };
+    const card = { id: cardId(plan, e), sel: e.sel, step: e.step, kind: e.kind ?? null, question: e.question, options: e.options, recommended: e.default, consequence: e.consequence, see: e.see ?? strayLink(lines.slice(e.start, e.end + 1).join(" ")), paths };
     return { ...card, pickable: pickable(card) };
   });
 }

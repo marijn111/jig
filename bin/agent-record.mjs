@@ -9,6 +9,8 @@
  * The bundle is untrusted. For each of its cards, in bundle order, the cards are re-derived from the plan as it now
  * stands (`cardsFromPlan`, the factory rules of `--config`, `classify` with the step's agent answers counted again
  * and `referred` when `<log>/<id>.json` exists), so a card recorded earlier in the same bundle counts against the cap.
+ * An entry is skipped unless its `digest` is `cardDigest` of the re-derived card, so an answer or a referral is never
+ * recorded against a card whose question, kind, options, default or consequence changed after the agents saw it.
  * An `answered` card is recorded only while its id is an open card that is still delegable, its letter is one the
  * factory can carry out (`pickable`), its reasoning is text and its reviews hold a pass, and no objection, from
  * `po-review` and `tech-review`, and from `designer` on a UI card; decide() then records it as the pm agent's answer
@@ -31,7 +33,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ROLES } from "./answer-chain.mjs";
+import { ROLES, cardDigest } from "./answer-chain.mjs";
 import { agentAnswers, cardsFromPlan, classify, factoryRules, pickable, ui } from "./card.mjs";
 import { CONFIG_PATH, configValue, factoryLogProblem, readConfigFile } from "./config-check.mjs";
 import { decide, openEscalations, resumeWave } from "./decide.mjs";
@@ -169,6 +171,14 @@ export function record(text, bundle, { rules, plan, root, date, at, logDir }) {
         skip(skipped, id, "the bundle's step or selector is not its card's");
         continue;
       }
+      if (typeof b.digest !== "string") {
+        skip(skipped, id, "the bundle entry carries no digest of its card");
+        continue;
+      }
+      if (b.digest !== cardDigest(card)) {
+        skip(skipped, id, "the card changed after the agents answered it");
+        continue;
+      }
       const referredBefore = hasRecord(logDir, id);
       if (b.outcome === "referred") {
         const cls = classify(card, rules, { agentAnswers: agentAnswers(before, card.step), referred: referredBefore });
@@ -244,9 +254,10 @@ const where = step => (step === 0 ? "the run" : `Step ${step}`);
 const selectorRule = sel => `Keep \`card:${sel}\` as the first word of your note, as these lines do: a note that names the card anywhere else is refused.`;
 
 /**
- * The issue comment for a recorded agent answer: the question, the pick, the reasoning, each review, and a
- * `/decide <step> <letter> card:<sel>` line for every other option, the way a person overrules it. Model and plan
- * text is clipped and rendered inert (`prose`/`plain`: no HTML, markdown link, image or mention).
+ * The issue comment for a recorded agent answer: a first line `<!-- jig:agent-answer step=<n> card=<sel> letter=<L> -->`,
+ * the question, the pick, the reasoning, each review, and a `/decide <step> <letter> card:<sel>` line for every other
+ * option, the way a person overrules it. Model and plan text is clipped and rendered inert (`prose`/`plain`: no HTML,
+ * markdown link, image or mention).
  */
 export function commentBody({ step, sel, question, letter, options, reasoning, reviews }) {
   checkedHead({ step, sel });
@@ -255,6 +266,8 @@ export function commentBody({ step, sel, question, letter, options, reasoning, r
   const picked = opts.find(o => o.letter === letter);
   const others = opts.filter(o => o.letter !== letter && opts.filter(p => p.letter === o.letter).length === 1);
   return [
+    `<!-- jig:agent-answer step=${step} card=${sel} letter=${letter} -->`,
+    "",
     `**An agent answered a question — ${where(step)}** (card \`${sel}\`)`,
     "",
     `**Question:** ${prose(question, QUESTION_LIMIT)}`,
@@ -283,7 +296,8 @@ const CAUSES = {
 };
 
 /**
- * The issue comment for a card the agents referred to a person: why, each answer and objection the agents gave, and
+ * The issue comment for a card the agents referred to a person: a first line
+ * `<!-- jig:agent-referral step=<n> card=<sel> -->`, why, each answer and objection the agents gave, and
  * the `/decide <step> <letter> card:<sel>` line a person answers it with, the default's letter.
  */
 export function referralBody({ step, sel, question, options, recommended, referral }) {
@@ -295,6 +309,8 @@ export function referralBody({ step, sel, question, options, recommended, referr
   const pm = Array.isArray(r.pm) ? r.pm : [];
   const objections = Array.isArray(r.objections) ? r.objections : [];
   return [
+    `<!-- jig:agent-referral step=${step} card=${sel} -->`,
+    "",
     `**The agents referred a question to you — ${where(step)}** (card \`${sel}\`)`,
     "",
     `**Question:** ${prose(question, QUESTION_LIMIT)}`,

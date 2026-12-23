@@ -241,6 +241,13 @@ Any other value is not a kind: the parser (`bin/decide.mjs`) leaves it, as text,
 a kind on every escalation it writes, the report's JSON `question` carries it, and `/decide` keeps it when it
 closes the entry.
 
+integrate reads a worker's `see:` wherever its entry holds it, between `default:` and `consequence:` or after
+`status:` too, as a card reads it (`strayLink`, `bin/decide.mjs`). It checks that link as it checks one in its
+place, refusing the fragment when the path is unsafe or names no file, and writes it back between `consequence:`
+and `status:`; a `see:` in its place still wins. It also refuses an entry whose options repeat a letter
+(`A — …; A — …`). Either refusal reaches a person the usual way: the fold's repair question, or, for a step that did
+not finish, the question that says what its worker left could not be asked.
+
 **The memory union.** Every step appends to `memory.dir`, so the driver's pre-step merge of the base, the worker
 job's earlier-attempt merge, the cloud worker's merges and integrate's merges resolve a conflict there as the union of both sides, as they do for
 `.claude/agent-memory/`. `bin/memory-union.mjs --ref <ref> [--root <dir>]` prints the `<dir>/** merge=union` line,
@@ -517,7 +524,13 @@ reaches a comment. Each session writes a cost row (`kind: "session"`, with its `
 
 **The comment and the overrule.** Each agent answer posts one comment: the question, the pick, the reasoning,
 each review, and for every other option the line that overrules it, `/decide <step> <letter> card:<sel>`. Model
-text is rendered inert (no HTML, markdown link, image or mention). In the plan the answer closes its entry with
+text is rendered inert (no HTML, markdown link, image or mention). Each comment opens with a marker line, then an
+empty line: `<!-- jig:agent-answer step=<n> card=<sel> letter=<L> -->` for an answer and
+`<!-- jig:agent-referral step=<n> card=<sel> -->` for a referral. GitHub hides it, and a reader that counts the
+agents' comments keys on it, so its text is a contract. Each bundle entry carries `digest`, a sha256 of the card the
+agents read (its question, kind, options, default and consequence), and `agent-record` skips an answer or a referral
+whose card, re-derived from the plan, has another digest or that carries none: the card stays open for a person. In
+the plan the answer closes its entry with
 `status: decided <L> by agent:pm (<date>)` and adds `### Decision (Step N) — Agent (pm): <option>`, with its
 reasoning, each review and `Decided by: the pm agent on <date>, through the factory`. A person's login can never
 hold a `:`, so `agent:pm` tells the two apart, and a design round still takes only a `— Human:` decision. The PR
