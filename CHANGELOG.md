@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **integrate keeps a worker's `see:` link, and refuses options that repeat a letter.** A worker's `see:` written
+  between `default:` and `consequence:`, or after `status:`, was read by no one at the fold: the parser left it in
+  the default or the status, integrate rebuilt the entry without it, and the card that would have gone to a person
+  as `linked` lost its link. integrate now reads it with the loose reader cards use (`strayLink`, moved from
+  `card.mjs` to `decide.mjs`), checks it as it checks a `see:` in its place, and writes it back there. An entry whose
+  options repeat a letter (`A — keep it; A — relax it`) used to fold as two letter-A options; integrate now refuses
+  it, on the fold and on the ask path of a step that did not finish, naming the letter. **Migration:** none.
 - **An agent can answer a stopped run's delegable questions.** A new optional template, `factory-decide.yml`
   (`# jig:requires factory.policy`), runs on a `workflow_dispatch` with one input, `issue`. Its `answer` job
   (`contents: read`, `issues: read`) reads the newest blocked report on the issue, pins `jig/bin`, the config, the
