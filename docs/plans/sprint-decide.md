@@ -1013,7 +1013,7 @@ Claude Code 2.1.293 and 2.1.309.
 
 ## Attended follow-up (human)
 
-### A1 — Read and merge the run's pull request
+### A1 — Read and merge the run's pull request ✅ DONE (2026-12-23)
 - **What**: read the run's pull request, in particular `bin/decide.mjs`, `bin/card.mjs`, `bin/session-run.mjs`,
   `bin/answer-chain.mjs`, `bin/agent-record.mjs`, the four charters and the three workflows, and merge it into
   `main` once its checks are green.
