@@ -2,13 +2,24 @@
 
 ## Unreleased
 
+- **An agent's comment opens with a marker line, and an answer is bound to the card it answered.** Every comment
+  `agent-record.mjs` writes now starts with `<!-- jig:agent-answer step=<n> card=<sel> letter=<L> -->` for an
+  answer or `<!-- jig:agent-referral step=<n> card=<sel> -->` for a referral, then an empty line, then the body as
+  before, so a reader can count the agents' comments without parsing their prose. `answer-chain.mjs` adds `digest`
+  to every bundle entry, capped ones included: `cardDigest`, a sha256 of the card's question, kind, options, default
+  and consequence, which is what the agents read. `agent-record.mjs` recomputes it on the card it re-derives from
+  the plan and skips an answer or a referral whose card changed after the agents answered it, or whose entry carries
+  no digest, so the card stays open for a person. A bundle from before this change has no digest, and its entries
+  are skipped. **Migration:** none.
 - **integrate keeps a worker's `see:` link, and refuses options that repeat a letter.** A worker's `see:` written
   between `default:` and `consequence:`, or after `status:`, was read by no one at the fold: the parser left it in
   the default or the status, integrate rebuilt the entry without it, and the card that would have gone to a person
   as `linked` lost its link. integrate now reads it with the loose reader cards use (`strayLink`, moved from
   `card.mjs` to `decide.mjs`), checks it as it checks a `see:` in its place, and writes it back there. An entry whose
   options repeat a letter (`A — keep it; A — relax it`) used to fold as two letter-A options; integrate now refuses
-  it, on the fold and on the ask path of a step that did not finish, naming the letter. **Migration:** none.
+  it, on the fold and on the ask path of a step that did not finish, naming the letter. A `· see:` in a worker's
+  question or option text is now read and checked too, so a fragment whose prose holds a `· see:` that names no file
+  is refused where it used to fold. **Migration:** none.
 - **An agent can answer a stopped run's delegable questions.** A new optional template, `factory-decide.yml`
   (`# jig:requires factory.policy`), runs on a `workflow_dispatch` with one input, `issue`. Its `answer` job
   (`contents: read`, `issues: read`) reads the newest blocked report on the issue, pins `jig/bin`, the config, the

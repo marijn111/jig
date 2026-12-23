@@ -524,7 +524,13 @@ reaches a comment. Each session writes a cost row (`kind: "session"`, with its `
 
 **The comment and the overrule.** Each agent answer posts one comment: the question, the pick, the reasoning,
 each review, and for every other option the line that overrules it, `/decide <step> <letter> card:<sel>`. Model
-text is rendered inert (no HTML, markdown link, image or mention). In the plan the answer closes its entry with
+text is rendered inert (no HTML, markdown link, image or mention). Each comment opens with a marker line, then an
+empty line: `<!-- jig:agent-answer step=<n> card=<sel> letter=<L> -->` for an answer and
+`<!-- jig:agent-referral step=<n> card=<sel> -->` for a referral. GitHub hides it, and a reader that counts the
+agents' comments keys on it, so its text is a contract. Each bundle entry carries `digest`, a sha256 of the card the
+agents read (its question, kind, options, default and consequence), and `agent-record` skips an answer or a referral
+whose card, re-derived from the plan, has another digest or that carries none: the card stays open for a person. In
+the plan the answer closes its entry with
 `status: decided <L> by agent:pm (<date>)` and adds `### Decision (Step N) — Agent (pm): <option>`, with its
 reasoning, each review and `Decided by: the pm agent on <date>, through the factory`. A person's login can never
 hold a `:`, so `agent:pm` tells the two apart, and a design round still takes only a `— Human:` decision. The PR

@@ -23,14 +23,16 @@
  * prompt names lie under it; the run's plan (`--plan`, relative to the current directory) is the only path outside.
  * The records named are the log's `answered` and `overruled` ones, newest `answer.at` first, at most 20.
  *
- * Prints the bundle `{ cards: [{ id, sel, step, outcome, letter, reasoning, reviews, revised, referral, cost_usd }],
- * cost_usd }`, and writes it to `--out` when given.
+ * Prints the bundle `{ cards: [{ id, sel, step, digest, outcome, letter, reasoning, reviews, revised, referral,
+ * cost_usd }], cost_usd }`, and writes it to `--out` when given. `digest` is `cardDigest` of the card the agents were
+ * shown.
  *
  * Exit codes: 0 bundle printed and written, 1 sessions may have run but the bundle could not be written to `--out` (it
  * is still printed) or the chain failed, 2 usage, read or input error (no session ran).
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -132,6 +134,16 @@ const cardBlock = (card, letters) => [
   `The letters the factory can carry out: ${letters.join(", ")}.`,
 ];
 
+/**
+ * The sha256, in hex, of what `cardBlock` shows the agents of a card: its question, kind, options, default and
+ * consequence. A missing value counts as `""`, `[]` or `null`, so a malformed card still digests.
+ */
+export function cardDigest(card) {
+  const c = card && typeof card === "object" ? card : {};
+  const options = (Array.isArray(c.options) ? c.options : []).map(o => [o?.letter ?? null, o?.text ?? null]);
+  return createHash("sha256").update(JSON.stringify([c.question ?? "", c.kind ?? null, options, c.recommended ?? null, c.consequence ?? null])).digest("hex");
+}
+
 const answerLine = a => `letter ${a.letter || "(none)"}, ${a.decision === "refer" ? "a referral" : "an answer"}. Reasoning: ${clip(a.reasoning, REASONING_LIMIT)}`;
 const objectionLines = objections => objections.map(o => `  ${o.role}: ${clip(o.objection, OBJECTION_LIMIT) || "(no text)"}`);
 
@@ -179,7 +191,7 @@ export async function answerCards(cards, { run, charters, policy, records = [], 
   const answeredIn = new Map();
   const out = [];
   for (const card of delegable) {
-    const entry = { id: card.id, sel: card.sel, step: card.step, outcome: "capped", letter: "", reasoning: "", reviews: [], revised: false, referral: null, cost_usd: 0 };
+    const entry = { id: card.id, sel: card.sel, step: card.step, digest: cardDigest(card), outcome: "capped", letter: "", reasoning: "", reviews: [], revised: false, referral: null, cost_usd: 0 };
     if ((base.get(card.step) ?? 0) + (answeredIn.get(card.step) ?? 0) >= AGENT_CAP) {
       out.push(entry);
       continue;
