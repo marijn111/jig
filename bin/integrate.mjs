@@ -84,7 +84,7 @@ import { slugOf } from "./dod-stop-gate.mjs";
 import { collectLines, gradePlan } from "./dod-run.mjs";
 import { failureClass, readLog } from "./failure-class.mjs";
 import { FRAGMENT_KINDS, appendToChapter, changedChapters, foldFragments, fragmentDir, fragmentProblem, rerouteResiduals, stampedSteps } from "./fragments.mjs";
-import { parseEscalations } from "./decide.mjs";
+import { parseEscalations, strayLink } from "./decide.mjs";
 import { integrationBranch, workerBranch } from "./graph.mjs";
 import { protectedRule } from "./guardrail.mjs";
 import { attrSourceArgs, readMemoryDir, underDir } from "./memory-union.mjs";
@@ -360,9 +360,10 @@ function askedKeys(planText) {
  * the ask path (a step that did not finish) and the fold path (a merged step) use. Every non-blank line has to belong
  * to a `- **(Step N)** …` entry with no second entry or list item inside it. Entries the plan already holds, answered
  * or not, and repeats are left out (a retried worker restarts from the branch that still carries its answered
- * question); each one left has to be an open Step `step` question offering options, and at most
- * MAX_WORKER_ESCALATIONS of them. Anything else is a `problem`, since text the report cannot parse would never be
- * asked. Entries come back as `{ question, options, fallback, consequence }`, the default one of their options.
+ * question); each one left has to be an open Step `step` question offering options, each under its own letter, and at
+ * most MAX_WORKER_ESCALATIONS of them. Its `see:` is read wherever the entry holds it (`strayLink`, as a card reads
+ * it) and has to name a file. Anything else is a `problem`, since text the report cannot parse would never be asked.
+ * Entries come back as `{ question, options, fallback, consequence, kind?, see? }`, the default one of their options.
  */
 export function escalationFragment(body, planText, step, exists = () => false) {
   const asked = askedKeys(planText);
@@ -383,11 +384,14 @@ export function escalationFragment(body, planText, step, exists = () => false) {
     if (e.step !== step || !e.open || !e.options.length || !questionKey(e.question)) {
       return fail(`the entry on escalations.md line ${e.start} is not an open Step ${step} question in the shape \`<question> · options: A — …; B — … · default: A · consequence: … · status: open\``);
     }
-    if (e.see !== null) {
-      const why = seePathProblem(e.see) ?? (exists(e.see) ? null : "names no file in the repository");
-      if (why) return fail(`the entry on escalations.md line ${e.start} has see: ${clean(e.see, 120)}, which ${why}`);
+    const twice = e.options.find((o, i) => e.options.findIndex(p => p.letter === o.letter) !== i);
+    if (twice) return fail(`the entry on escalations.md line ${e.start} offers option ${twice.letter} twice; give each option its own letter`);
+    const see = e.see ?? strayLink(lines.slice(e.start - 1, e.end).join(" "));
+    if (see !== null) {
+      const why = seePathProblem(see) ?? (exists(see) ? null : "names no file in the repository");
+      if (why) return fail(`the entry on escalations.md line ${e.start} has see: ${clean(see, 120)}, which ${why}`);
     }
-    entries.push({ question: questionKey(e.question), options: e.options.map(o => `${o.letter} — ${clean(o.text, 300)}`), fallback: e.options.some(o => o.letter === e.default) ? e.default : e.options[0].letter, consequence: clean(e.consequence ?? "the step stays undone", 300), ...(e.kind === undefined ? {} : { kind: e.kind }), ...(e.see === null ? {} : { see: e.see }) });
+    entries.push({ question: questionKey(e.question), options: e.options.map(o => `${o.letter} — ${clean(o.text, 300)}`), fallback: e.options.some(o => o.letter === e.default) ? e.default : e.options[0].letter, consequence: clean(e.consequence ?? "the step stays undone", 300), ...(e.kind === undefined ? {} : { kind: e.kind }), ...(see === null ? {} : { see }) });
   }
   if (entries.length > MAX_WORKER_ESCALATIONS) return fail(`escalations.md holds ${entries.length} open questions; at most ${MAX_WORKER_ESCALATIONS} are asked at once`);
   return { entries, problem: null };

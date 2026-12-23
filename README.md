@@ -241,6 +241,13 @@ Any other value is not a kind: the parser (`bin/decide.mjs`) leaves it, as text,
 a kind on every escalation it writes, the report's JSON `question` carries it, and `/decide` keeps it when it
 closes the entry.
 
+integrate reads a worker's `see:` wherever its entry holds it, between `default:` and `consequence:` or after
+`status:` too, as a card reads it (`strayLink`, `bin/decide.mjs`). It checks that link as it checks one in its
+place, refusing the fragment when the path is unsafe or names no file, and writes it back between `consequence:`
+and `status:`; a `see:` in its place still wins. It also refuses an entry whose options repeat a letter
+(`A — …; A — …`). Either refusal reaches a person the usual way: the fold's repair question, or, for a step that did
+not finish, the question that says what its worker left could not be asked.
+
 **The memory union.** Every step appends to `memory.dir`, so the driver's pre-step merge of the base, the worker
 job's earlier-attempt merge, the cloud worker's merges and integrate's merges resolve a conflict there as the union of both sides, as they do for
 `.claude/agent-memory/`. `bin/memory-union.mjs --ref <ref> [--root <dir>]` prints the `<dir>/** merge=union` line,

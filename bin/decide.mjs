@@ -104,6 +104,12 @@ export function parseEntryText(rest) {
   return { question: s.trim(), options, default: fallback, consequence: fields.consequence, ...(fields.kind === null ? {} : { kind: fields.kind }), see: fields.see, status: fields.status, open: fields.status === null || /^open\b/.test(fields.status) };
 }
 
+/** The link of a `see:` field anywhere in an entry's text; `parseEntryText` reads one only after `kind:` or `consequence:`. */
+export function strayLink(text) {
+  const m = /·\s*see\s*:\s*([^·]*)/i.exec(String(text ?? ""));
+  return m ? m[1].trim() : null;
+}
+
 /**
  * The `## Escalations` entries in document order, outside code fences; an indented line continues the entry above.
  * Each carries `step`, the parsed fields and `start`/`end`, its 0-based first and last line.
