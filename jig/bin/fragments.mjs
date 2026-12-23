@@ -12,7 +12,8 @@
  *        included unless --no-stamp, is folded as `(→ follow-up, no step) (aimed at …, already done)`. Refuses
  *        (exit 2, plan untouched) a fragment with a `## ` heading outside a code fence, a `### Step <digit>` line
  *        anywhere (the loop counts steps with a fence-blind grep), or an unclosed code fence, since each would add
- *        or swallow a chapter or a step. An escalations.md passes integrate's check first: every entry an open
+ *        or swallow a chapter or a step; and one with a `### Decision (Step <N>) — Human:` or `— Agent (` heading
+ *        anywhere, an answer only decide.mjs records. An escalations.md passes integrate's check first: every entry an open
  *        Step <N> question with options, at most four, and the questions the plan already holds, answered or not,
  *        are dropped rather than asked twice. Prints `FOLDED step <N>: <what>`.
  * guard  compares the plan with an earlier copy of it (--before) and exits 1 with `CHAPTERS_CHANGED: …` when
@@ -43,6 +44,9 @@ export function fragmentDir(plan, step) {
   return `${FRAGMENTS_DIR}/${path.basename(plan).replace(/\.md$/i, "")}/s${step}`;
 }
 
+/** A person's or an agent's answer, as decide.mjs writes it and the report, metrics and design-round read it. */
+const RECORDED_DECISION = /^ {0,3}### Decision \(Step \d+\) — (?:Human:|Agent \()/;
+
 const trimBlank = body => body.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
 
 /** Why a fragment body cannot be folded verbatim, or null when it can. */
@@ -50,6 +54,7 @@ export function fragmentProblem(body) {
   let fence = null;
   for (const line of body.split(/\r?\n/)) {
     if (/^### Step [0-9]/.test(line)) return `it carries a step heading ("${line.trim()}")`;
+    if (RECORDED_DECISION.test(line)) return `it carries a decision only the relay or the factory records ("${line.trim()}")`;
     const marker = /^\s*(`{3,}|~{3,})/.exec(line);
     if (marker) {
       if (!fence) fence = marker[1];

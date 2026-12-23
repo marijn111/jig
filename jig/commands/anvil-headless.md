@@ -70,7 +70,9 @@ to you:
   form, deleting a sandbox the project's `guard.sandbox` does not mark ephemeral or deploying over one of
   its pool members, any write to `jig.config.json` (every config change is attended), any write under
   `.github/workflows/` or to `.claude/settings*.json`, any edit to the plan's
-  `## Definition of Done` (a worker never edits its own contract), and, in single-step mode,
+  `## Definition of Done` (a worker never edits its own contract), running `decide.mjs` or
+  `agent-record.mjs` and any write under the project's `factory.log` (only the relay and the
+  factory record a decision), and, in single-step mode,
   edits to the plan's `## Residuals` and `## Autonomous Decisions` chapters. A deny names its
   rule; it is a boundary, not an error to route around. If the step genuinely needs one of
   those writes, that is a blocker.
@@ -153,8 +155,11 @@ plan's `## Escalations` chapter, before `## Residuals`:
 ```
 
 At most four options, each a capital letter followed by ` — `; the default is one of them;
-keep the whole entry on one line. `kind:` goes right after `consequence:` and is one of `infra`,
-`conflict`, `dod-red` or `question`; integrate writes it on its own entries and rewrites a
+keep the whole entry on one line. When the next worker can carry an option out on its own branch,
+open such an option with the change itself (`fix`, `revert`, `keep`, `drop`, `accept`, `use`, …):
+a project's factory may let an agent pick only such an option. Write an option that needs a person,
+a wait or work outside the branch as plainly as any other, and a person answers that card.
+`kind:` goes right after `consequence:` and is one of `infra`, `conflict`, `dod-red` or `question`; integrate writes it on its own entries and rewrites a
 worker's to `question`, so a worker writes `question`. To point the human at a file, put
 `· see: <repo-relative path>` after `kind:`, right before `status:`. It must name a regular file in the merged tree (for a step that
 did not finish, on your branch), in letters, digits, `.`, `_`, `-` and `/` only (at most 300
@@ -163,7 +168,11 @@ under `.jig/`, or the fold refuses the whole fragment; the blocked report links 
 && git commit`): a blocked worker's branch is still pushed, and in graph mode `integrate.mjs`
 reads its open entries from that branch and asks them on the tracking issue in place of a bare
 "did not finish". The human's answer, `/decide <n> <letter> [note]`, closes the entry and
-records it as a `### Decision (Step <n>) — Human: …` entry. The note is the rest of the
+records it as a `### Decision (Step <n>) — Human: …` entry; a project's factory may answer it
+instead, as a `### Decision (Step <n>) — Agent (<role>): …` entry, and you follow either alike.
+Only the relay and the factory record those: none of your fragments holds either heading,
+not even quoted in a code block, integrate refuses one that does, and the guardrail denies you
+`decide.mjs`, `agent-record.mjs` and the `factory.log` directory. The note is the rest of the
 `/decide` line plus every following line that does not start with `>`, up to the next `/decide`
 line. It is recorded on one `- **Note**:` line, its lines joined with " / ", blank lines
 dropped, runs of three or more backticks made inert and the whole clipped at 2,000 characters;

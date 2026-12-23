@@ -518,6 +518,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      issues: write
     outputs:
       retry: ${{ steps.retry.outputs.retry }}
     steps:
@@ -617,8 +618,54 @@ jobs:
           set -euo pipefail
           git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
 
+      - name: Stop before a dispatch when a person overruled an agent's answer
+        id: overrule
+        if: ${{ needs.integrate.outputs.verdict == 'RETRY' || (needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves)) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ inputs.plan }}
+          BASE: ${{ inputs.base }}
+          WAVE: ${{ inputs.wave }}
+          VERDICT: ${{ needs.integrate.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          stop() {
+            echo "overruled=true" >> "$GITHUB_OUTPUT"
+            echo "::error::$1, so no wave is dispatched and the issue's labels are left as they are"
+            exit 1
+          }
+          rc=0
+          node "$RUNNER_TEMP/pin/jig/bin/report.mjs" --plan "$PLAN" --trusted-ref "refs/remotes/origin/$BASE" --format=json > "$RUNNER_TEMP/overrule.json" || rc=$?
+          (( rc == 0 )) || stop "report.mjs could not read the plan's issue (exit $rc)"
+          jq -e 'type == "object"' "$RUNNER_TEMP/overrule.json" >/dev/null 2>&1 || stop "report.mjs printed no JSON"
+          issue="$(jq -r '.issue // empty' "$RUNNER_TEMP/overrule.json")"
+          if [[ -z "$issue" ]]; then
+            echo "overruled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::the plan names no **Issue**: #<n>, so no overrule label is read"
+            exit 0
+          fi
+          [[ "$issue" =~ ^[0-9]+$ ]] || stop "report.mjs named an issue that is not a number"
+          rc=0
+          labelled="$(gh api "repos/$GITHUB_REPOSITORY/issues/$issue/labels?per_page=100" --jq 'any(.[]; (.name | ascii_downcase) == "jig-overruled")')" || rc=$?
+          (( rc == 0 )) || stop "could not read the labels of #$issue (gh exit $rc)"
+          case "$labelled" in
+            false) echo "overruled=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            true) ;;
+            *) stop "could not read the labels of #$issue" ;;
+          esac
+          [[ "$WAVE" =~ ^[0-9]+$ ]] || stop "the wave input is not a number"
+          at=$((10#$WAVE))
+          [[ "$VERDICT" == RETRY ]] || at=$((at + 1))
+          echo "overruled=true" >> "$GITHUB_OUTPUT"
+          body="The graph run stopped before wave $at by an overrule: this issue carries \`jig-overruled\`, so no wave is dispatched on an agent's answer a person overruled. The label is removed now; should it still be there, remove \`jig-overruled\` before you resume the run by hand. Re-running this run's publish job dispatches that wave too, as resuming by hand does."
+          gh issue comment "$issue" --body "$body" >/dev/null \
+            || { echo "::error::could not comment on #$issue that the run stopped before wave $at; the jig-overruled label stays, and the report job reports the stop"; exit 1; }
+          gh issue edit "$issue" --remove-label jig-overruled >/dev/null \
+            || echo "::warning::could not remove jig-overruled from #$issue; remove it before you resume the run by hand"
+          echo "::notice::wave $at is not dispatched: #$issue carried jig-overruled"
+
       - name: Dispatch this wave again (a worker's runner died)
-        if: ${{ needs.integrate.outputs.verdict == 'RETRY' }}
+        if: ${{ needs.integrate.outputs.verdict == 'RETRY' && steps.overrule.outputs.overruled != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ inputs.plan }}
@@ -653,7 +700,7 @@ jobs:
             || echo "::warning::could not dispatch dod-checks.yml for $BRANCH; grade it by hand with gh workflow run dod-checks.yml -f ref=$BRANCH"
 
       - name: Dispatch the next wave
-        if: ${{ needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) }}
+        if: ${{ needs.integrate.outputs.verdict == 'INTEGRATED' && steps.publish.outputs.graded == 'clean' && fromJSON(inputs.wave) < fromJSON(needs.plan.outputs.waves) && steps.overrule.outputs.overruled != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN: ${{ inputs.plan }}
@@ -933,6 +980,8 @@ jobs:
           }
           if [[ "$kind" == blocked ]]; then
             post needs-decision D93F0B "A graph run waits on a /decide answer"
+            gh workflow run factory-decide.yml -f issue="$issue" \
+              || echo "::warning::could not dispatch factory-decide.yml for #$issue; the question waits for a person's /decide"
             echo "::error::the run is blocked on one decision, posted on #$issue; answer it there with /decide"
             exit 1
           fi

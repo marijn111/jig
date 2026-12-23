@@ -100,6 +100,73 @@
         "capture": { "oneOf": [{ "$ref": "#/$defs/command" }, { "type": "null" }], "description": "The design round capture the graph's read-only design-capture job runs for each round that waits on a pick: it takes `--manifest <round>/manifest.json --out <dir>` and writes the images and a capture.json there. Absent, or null with reasons[\"design.capture\"], renders no capture job, and the report sets such a round's gallery to say the project takes no screenshots." }
       }
     },
+    "factory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "dependentRequired": {
+        "policy": ["log", "neverDelegate", "delegable", "budget"],
+        "log": ["policy", "neverDelegate", "delegable", "budget"],
+        "neverDelegate": ["policy", "log", "delegable", "budget"],
+        "delegable": ["policy", "log", "neverDelegate", "budget"],
+        "budget": ["policy", "log", "neverDelegate", "delegable"],
+        "uiPaths": ["policy", "log", "neverDelegate", "delegable", "budget"]
+      },
+      "description": "The agent factory that answers a graph run's delegable questions. A project sets policy, log, neverDelegate, delegable and budget together, or none of them; uiPaths may be left out. A key set to null counts as not set and needs reasons[\"factory.<key>\"].",
+      "properties": {
+        "policy": { "oneOf": [{ "$ref": "#/$defs/path" }, { "type": "null" }], "description": "The decision policy the PM agent reads." },
+        "log": { "oneOf": [{ "$ref": "#/$defs/path" }, { "type": "null" }], "description": "The directory of decision records, one JSON file per answered card." },
+        "neverDelegate": {
+          "description": "The rules whose cards always go to a person, checked before anything else. Each rule's paths and keywords are regexes matched case-insensitively; either may be empty, not both.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["class", "paths", "keywords"],
+                "properties": {
+                  "class": { "type": "string", "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$", "not": { "enum": ["infra", "conflict", "dod-red", "question", "linked", "referred", "capped", "manual", "unclassified"] }, "description": "A lowercase kebab-case name, never one of the classes jig gives a card itself." },
+                  "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "keywords": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+                },
+                "anyOf": [{ "properties": { "paths": { "minItems": 1 } } }, { "properties": { "keywords": { "minItems": 1 } } }]
+              }
+            }
+          ]
+        },
+        "delegable": {
+          "description": "What an agent may answer: kinds holds at most infra (a stop the factory resumes by dispatching the run), and questionPaths are the regexes every path of a delegable question card matches.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kinds", "questionPaths"],
+              "properties": {
+                "kinds": { "type": "array", "uniqueItems": true, "items": { "enum": ["infra"] } },
+                "questionPaths": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              }
+            }
+          ]
+        },
+        "uiPaths": { "oneOf": [{ "type": "array", "items": { "type": "string", "minLength": 1 } }, { "type": "null" }], "description": "Regexes over a card's paths that bring the designer into its review." },
+        "budget": {
+          "description": "The factory's spend: sessionCeilingUsd is the dollar ceiling of one model session.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sessionCeilingUsd"],
+              "properties": { "sessionCeilingUsd": { "type": "number", "exclusiveMinimum": 0, "maximum": 50 } }
+            }
+          ]
+        }
+      }
+    },
     "board": {
       "oneOf": [
         { "type": "null" },
@@ -190,7 +257,7 @@
     },
     "reasons": {
       "type": "object",
-      "description": "Why a nullable adapter (ci.awsRegion, ci.awsEnvironment, ci.autoDispatch, report.prTemplate, sync.overlays, board, guard.sandbox, review.cross) is null, keyed by its dotted name.",
+      "description": "Why a nullable adapter (ci.awsRegion, ci.awsEnvironment, ci.autoDispatch, report.prTemplate, sync.overlays, board, guard.sandbox, design.capture, review.cross, factory.*) is null, keyed by its dotted name.",
       "additionalProperties": { "type": "string", "minLength": 1 }
     }
   }

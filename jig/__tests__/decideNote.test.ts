@@ -130,7 +130,7 @@ describe("a /decide note over several lines", () => {
     const before = lintPlan(PLAN_TEXT, { root }).findings;
     expect(before).toEqual([]);
     const { text: after, decision } = answer(note);
-    expect(fragmentProblem(decision)).toBeNull();
+    expect(fragmentProblem(decision.split("\n").slice(1).join("\n"))).toBeNull();
     expect(decision.split("\n")).toHaveLength(5);
     expect(lintPlan(after, { root }).findings).toEqual([]);
     expect(chapterTitles(after)).toEqual(chapterTitles(PLAN_TEXT));
