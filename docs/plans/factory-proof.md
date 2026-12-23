@@ -71,6 +71,8 @@ else changes.
 
 - **(Step 1)** How should the new heading of docs/factory-test.md be announced? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the text and announce the change in the chat; B — drop the old wording and email the users about it · default: A · consequence: the heading of docs/factory-test.md is not announced · kind: question · status: decided A by marijn111 (2026-12-23)
 
+- **(Step 0)** The graph stopped in wave 1 before it recorded why: the publish job ended failure. · options: A — read the run log (https://github.com/marijn111/jig/actions/runs/51418724254), fix what stopped it, then dispatch wave 1 again; B — dispatch wave 1 again as it is · default: A · consequence: nothing runs until wave 1 is dispatched again · kind: infra · status: open
+
 ## Residuals
 _No residuals at authoring._
 
