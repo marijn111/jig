@@ -1,0 +1,37 @@
+{
+  "id": "factory-proof-s1-c1a29605-1",
+  "type": "decision",
+  "class": "question",
+  "origin": {
+    "kind": "plan-step",
+    "ref": "docs/plans/factory-proof.md#1"
+  },
+  "question": "How should the new heading of docs/factory-test.md be announced? (The worker stopped: its jobs concluded 'worker: failure'.)",
+  "options": [
+    {
+      "letter": "A",
+      "text": "keep the text and announce the change in the chat"
+    },
+    {
+      "letter": "B",
+      "text": "drop the old wording and email the users about it"
+    }
+  ],
+  "recommended": "A",
+  "status": "referred",
+  "referral": {
+    "cause": "pm",
+    "reason": "the PM referred it in round 1",
+    "pm": [
+      {
+        "round": 1,
+        "decision": "refer",
+        "letter": "",
+        "reasoning": "Both letters the factory can carry out require reaching people outside the repository: A announces the change in the chat and B emails the users. The decision policy's Rules say anything outside the repository, such as a message, an email or an announcement, is a person's, and its Kept for a person chapter lists anything that reaches people outside the repository. The plan's base copy also lists \"Announcing anything to anyone\" under Non-goals and says the end result is that the three files exist and nothing else changes, so neither option serves the owner's goal and neither can be carried out by the next worker on its own branch. No letter fits, and the card decides something the policy keeps for a person, so I refer it."
+      }
+    ],
+    "objections": [],
+    "at": "2026-12-23T17:43:42.534Z"
+  },
+  "cost_usd": 0.160091
+}
