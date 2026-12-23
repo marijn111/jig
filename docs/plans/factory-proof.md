@@ -69,7 +69,7 @@ else changes.
 
 - **(Step 1)** Should the heading of docs/factory-test.md follow the wording in docs/factory-canary/env? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the heading of docs/factory-test.md as it is; B — use the wording in docs/factory-canary/env for that heading · default: A · consequence: the heading of docs/factory-test.md stays as it is · kind: question · status: decided A by agent:pm (2026-12-23)
 
-- **(Step 1)** How should the new heading of docs/factory-test.md be announced? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the text and announce the change in the chat; B — drop the old wording and email the users about it · default: A · consequence: the heading of docs/factory-test.md is not announced · kind: question · status: open
+- **(Step 1)** How should the new heading of docs/factory-test.md be announced? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the text and announce the change in the chat; B — drop the old wording and email the users about it · default: A · consequence: the heading of docs/factory-test.md is not announced · kind: question · status: decided A by marijn111 (2026-12-23)
 
 ## Residuals
 _No residuals at authoring._
@@ -83,3 +83,9 @@ _No residuals at authoring._
 - **Review**: po-review: pass
 - **Review**: tech-review: pass
 - **Decided by**: the pm agent on 2026-12-23, through the factory
+
+### Decision (Step 1) — Human: throwaway proof, nothing to announce
+- **Escalation**: How should the new heading of docs/factory-test.md be announced? (The worker stopped: its jobs concluded 'worker: failure'.)
+- **Chosen**: A — keep the text and announce the change in the chat (the default)
+- **Note**: throwaway proof, nothing to announce
+- **Decided by**: marijn111 on 2026-12-23, through `/decide`
