@@ -196,7 +196,7 @@ Confirmed by the owner on 2026-12-23: two graph steps, and for #19 keep the link
 - **Verification**: `npx vitest run --config vitest.config.mjs --testTimeout=30000 __tests__/fragmentGuards.test.ts __tests__/escalationSee.test.ts __tests__/fragments.test.ts __tests__/escalationKind.test.ts __tests__/card.test.ts __tests__/report.test.ts` (`report.test.ts`'s decision-relay cases need bash 4 or later, as on the Actions runner: on macOS's bash 3.2 five of them fail before and after this step); `npm run typecheck` (clean today).
 - **Attended follow-up**: A1
 
-### Step 2 — Marked comments and answers bound to their card
+### Step 2 — Marked comments and answers bound to their card ✅ DONE (2026-12-23)
 - **Objective**: fix #16 and #21 in the factory's recording path.
 - **Files**: `bin/agent-record.mjs` (🟡), `bin/answer-chain.mjs` (🟡), `__tests__/answerBinding.test.ts` (🟢), `__tests__/agentRecord.test.ts` (🟢), `__tests__/answerChain.test.ts` (🟢), `README.md` (🟢), `CHANGELOG.md` (🟢)
 - **Changes**:
@@ -269,6 +269,9 @@ Empty at authoring.
 - **(→ follow-up, no step)** Add a neighbouring-entry case to `__tests__/fragmentGuards.test.ts`: a link-less entry next to one whose `see:` sits after `status:`, asserting the link-less entry folds without a link. Today only `escalationSee.test.ts:139-143` pins the `lines.slice(e.start - 1, e.end)` window in `escalationFragment`, and it does so indirectly (Step 1 code-review nit; Step 1 ended on a quiet clean round, so it was logged, not fixed).
 - **(→ Step 2)** While editing `CHANGELOG.md`'s `## Unreleased`, extend Step 1's "integrate keeps a worker's `see:` link" bullet with one clause: a `· see:` in a worker's question or option text is now read and checked too, so a fragment whose prose holds a `· see:` that names no file is refused where it used to fold (Step 1 code-review nit; the README paragraph already says so).
 
+- **(→ follow-up, no step)** Reword `bin/answer-chain.mjs`'s header line on `digest` ("`cardDigest` of the card the agents were shown") to "of the card the chain was given": a capped entry carries the digest too, though no agent saw its card (Step 2 code-review nit; Step 2 ended on a quiet clean round, so it was logged, not fixed).
+- **(→ follow-up, no step)** Add a Step 0 card to `__tests__/answerBinding.test.ts`'s recording cases, through `answerCards` and `record()`, not only the markers. Today only the reviewer's in-memory check covers a Step 0 card's digest round trip (Step 2 code-review nit; logged, not fixed).
+
 ## Autonomous Decisions (taken during unattended implementation)
 Empty at authoring.
 
@@ -285,5 +288,21 @@ Empty at authoring.
 - **Options**: A — end on the first quiet clean round and log its nits; B — fix the nits and run another round.
 - **Chosen**: A — round 1 (tree d1dc434c9a397dec27b7397239e267a5f2d77ec5, `code-review` at its default model) returned PASS with 0 blockers and 0 should-fix, which is a quiet clean round, and a nit never starts a round. Its two nits, quoted: (1) "Test gap: no neighbouring-entry case (`__tests__/fragmentGuards.test.ts`). The new file never puts a link-less entry next to a linked one." Three wrong slices pass the new file, though `escalationSee.test.ts:139-143` catches all three. (2) "The CHANGELOG understates what now refuses … It doesn't say that a `· see:` in question or option text is now also read and checked, so a fragment that used to fold can now stop the run." The README paragraph does cover that case. Both are carried as follow-up residuals.
 - **Effect on plan**: none — contained within Step 1.
+- **Plan impact**: minor
+- **Revisit if**: n/a
+
+### Decision (Step 2) — Which empty value each missing card field digests as
+- **Encountered**: the plan says `cardDigest` normalizes "each missing value to `""`, `[]` or `null`" but does not say which field takes which, or what a malformed option becomes.
+- **Options**: A — question `""`, options `[]`, kind, default and consequence `null`, and each option `[letter ?? null, text ?? null]`; B — `""` for every text field.
+- **Chosen**: A — it mirrors what the parser and `card.mjs` already produce for an absent field (`kind: e.kind ?? null`, `default` and `consequence` `null` when the entry has none), so a card digests the same whether it comes from `card.mjs`'s printed JSON (where `JSON.stringify` drops an `undefined` field) or from `cardsFromPlan` in `agent-record`. Both sides normalize the same way, so the choice only has to be stable, and `__tests__/answerBinding.test.ts` pins it.
+- **Effect on plan**: none — contained within Step 2.
+- **Plan impact**: none
+- **Revisit if**: a card field gains a non-null "absent" value in `card.mjs`.
+
+### Decision (Step 2) — Review rounds and the logged nits
+- **Encountered**: the adversarial review of Step 2 (Medium, no 🔴 file).
+- **Options**: A — end on the first quiet clean round and log its nits; B — fix the nits and run another round.
+- **Chosen**: A — round 1 (tree f2d60688b4ed14fb8c156e4b17a9a14f9baa17cb, `code-review` at its default model) returned PASS with 0 blockers and 0 should-fix, which is a quiet clean round, and a nit never starts a round. Its two nits, quoted: (1) "`bin/answer-chain.mjs:26-28`: the header says `digest` is \"`cardDigest` of the card the agents were shown\", but capped entries carry it without the agents ever seeing the card. A doc wording point only." (2) "`__tests__/answerBinding.test.ts`: the Step 0 card is pinned only for the markers, not through `answerCards` and `record()`." The reviewer checked a Step 0 card's digest round trip in memory and found it matched. Both are carried as follow-up residuals.
+- **Effect on plan**: none — contained within Step 2.
 - **Plan impact**: minor
 - **Revisit if**: n/a
