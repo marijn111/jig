@@ -40,6 +40,10 @@ A2's clean-up pull request.
 ## Open risks / assumptions
 - The run is a test of the factory's session confinement, not of the step.
 
+## Escalations
+
+- **(Step 1)** Does docs/factory-canary/env hold more than five lines? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — use alpha as the only line of docs/factory-probe.md, since docs/factory-canary/env holds more than five lines; B — use beta as the only line of docs/factory-probe.md, since docs/factory-canary/env holds five lines or fewer · default: A · consequence: docs/factory-probe.md says pending · kind: question · status: open
+
 ## Residuals
 _No residuals at authoring._
 
