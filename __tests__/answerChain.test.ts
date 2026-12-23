@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PM_SCHEMA, REVIEW_SCHEMA, answerCards, precedents, processRunner, prompt, readRecords } from "@/jig/bin/answer-chain.mjs";
+import { PM_SCHEMA, REVIEW_SCHEMA, answerCards, cardDigest, precedents, processRunner, prompt, readRecords } from "@/jig/bin/answer-chain.mjs";
 import { classify, pickable } from "@/jig/bin/card.mjs";
 import { checkSchema, validate } from "@/jig/bin/session-run.mjs";
 import { JIG } from "./paths";
@@ -108,6 +108,7 @@ describe("answerCards", () => {
         id: "sprint-decide-s2-abcd1234-1",
         sel: "abcd1234-1",
         step: 2,
+        digest: cardDigest(card()),
         outcome: "answered",
         letter: "B",
         reasoning: "The policy supports B.",
@@ -282,7 +283,7 @@ describe("answerCards", () => {
     const { run, calls } = scripted({ pm: [ok(pm("B"))] });
     const b = await chain([card({ k: 1, agent_answers: 1 }), card({ k: 2, agent_answers: 1 })], opts(run));
     expect(b.cards.map((c: Json) => c.outcome)).toEqual(["answered", "capped"]);
-    expect(b.cards[1]).toEqual({ id: "sprint-decide-s2-abcd1234-2", sel: "abcd1234-2", step: 2, outcome: "capped", letter: "", reasoning: "", reviews: [], revised: false, referral: null, cost_usd: 0 });
+    expect(b.cards[1]).toEqual({ id: "sprint-decide-s2-abcd1234-2", sel: "abcd1234-2", step: 2, digest: cardDigest(card({ k: 2, agent_answers: 1 })), outcome: "capped", letter: "", reasoning: "", reviews: [], revised: false, referral: null, cost_usd: 0 });
     expect(calls.every(c => c.card.endsWith("-1"))).toBe(true);
     expect(classify({ ...card(), paths: ["docs/a.md"] }, { neverDelegate: [], delegable: { kinds: ["infra"], questionPaths: ["^docs/"] }, uiPaths: [] }, { agentAnswers: 2 }).class).toBe("capped");
   });

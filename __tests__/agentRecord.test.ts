@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { commentBody, createRecord, main, record, referralBody } from "@/jig/bin/agent-record.mjs";
-import { factoryRules } from "@/jig/bin/card.mjs";
+import { cardDigest } from "@/jig/bin/answer-chain.mjs";
+import { cardsFromPlan, factoryRules } from "@/jig/bin/card.mjs";
 import { CONFIG_PATH } from "@/jig/bin/config-check.mjs";
 import { cardId, main as decideMain, openEscalations, parseEscalations } from "@/jig/bin/decide.mjs";
 import { JIG } from "./paths";
@@ -92,14 +93,17 @@ function repo(text: string, config: Json | null = { factory: FACTORY }) {
 const entryOf = (text: string, question: string, step = 2, k = 0) => parseEscalations(text).filter((e: Json) => e.step === step && e.question === question)[k] as Json;
 const pass = (role: string) => ({ role, verdict: "pass", objection: "" });
 const REVIEWS = [pass("po-review"), pass("tech-review")];
+const digestOf = (text: string, id: string) => cardDigest(cardsFromPlan(text, { plan: PLAN }).find((c: Json) => c.id === id));
 const answered = (text: string, question: string, over: Json = {}, step = 2, k = 0): Json => {
   const e = entryOf(text, question, step, k);
-  return { id: cardId(PLAN, e), sel: e.sel, step, outcome: "answered", letter: "B", reasoning: "The policy prefers the lenient form.", reviews: REVIEWS, revised: false, referral: null, cost_usd: 0.42, ...over };
+  const id = cardId(PLAN, e);
+  return { id, sel: e.sel, step, digest: digestOf(text, id), outcome: "answered", letter: "B", reasoning: "The policy prefers the lenient form.", reviews: REVIEWS, revised: false, referral: null, cost_usd: 0.42, ...over };
 };
 const referred = (text: string, question: string, cause: string, over: Json = {}, step = 2): Json => {
   const e = entryOf(text, question, step);
   const referral = { cause, reason: `the chain's own ${cause} text`, pm: [{ round: 1, decision: "refer", letter: "", reasoning: "The policy says nothing." }], objections: [{ round: 1, role: "tech-review", objection: "Out of reach." }] };
-  return { id: cardId(PLAN, e), sel: e.sel, step, outcome: "referred", letter: "", reasoning: "", reviews: [], revised: false, referral, cost_usd: 0.1, ...over };
+  const id = cardId(PLAN, e);
+  return { id, sel: e.sel, step, digest: digestOf(text, id), outcome: "referred", letter: "", reasoning: "", reviews: [], revised: false, referral, cost_usd: 0.1, ...over };
 };
 const run = (text: string, cards: unknown[], root = repo(text)) => {
   const logDir = join(root, LOG);
@@ -316,8 +320,8 @@ describe("commentBody", () => {
 
   it("names the pick, the reviews and every other letter's overrule by card, and never opens like a blocked report", () => {
     const b = commentBody(base);
-    expect(b.startsWith("**An agent answered a question — Step 2** (card `abcd1234-1`)")).toBe(true);
-    expect(b).not.toContain("<!--");
+    expect(b.split("\n").slice(0, 3)).toEqual(["<!-- jig:agent-answer step=2 card=abcd1234-1 letter=B -->", "", "**An agent answered a question — Step 2** (card `abcd1234-1`)"]);
+    expect(b.split("<!--").length).toBe(2);
     expect(b).toContain("**Picked:** B — drop it");
     expect(b).toContain("- po-review: pass\n- tech-review: pass");
     expect(b).toContain("- `/decide 2 A card:abcd1234-1` — keep it\n- `/decide 2 C card:abcd1234-1` — use both");
@@ -361,14 +365,14 @@ describe("referralBody", () => {
 
   it("gives why, the answers and the objections, and ends on the line a person answers with", () => {
     const b = referralBody({ ...base, referral: { cause: "reviews", reason: "the reviewers objected to the revision too", pm: [{ round: 1, decision: "answer", letter: "B", reasoning: "@team see [x](y)" }, { round: 2, decision: "refer", letter: "", reasoning: "No." }], objections: [{ round: 1, role: "tech-review", objection: "<b>no</b>" }] } });
-    expect(b.startsWith("**The agents referred a question to you — Step 2**")).toBe(true);
+    expect(b.split("\n").slice(0, 3)).toEqual(["<!-- jig:agent-referral step=2 card=abcd1234-1 -->", "", "**The agents referred a question to you — Step 2** (card `abcd1234-1`)"]);
     expect(b).toContain("**Why:** the reviewer agents objected to the PM agent's revision too");
     expect(b).toContain("- Round 1: picked B — @​team see \\[x\\](y)");
     expect(b).toContain("- Round 2: referred — No.");
     expect(b).toContain("- Round 1, tech-review: &lt;b&gt;no&lt;/b&gt;");
     expect(b).toContain("so it will not ask the agents about this card again");
     expect(b.trimEnd().endsWith("`/decide 2 A card:abcd1234-1`")).toBe(true);
-    expect(b.startsWith("<!--")).toBe(false);
+    expect(b.startsWith("<!-- jig:blocked")).toBe(false);
   });
 
   it("says no record was written when the agents never judged the card", () => {
@@ -412,7 +416,7 @@ describe("the CLI", () => {
     expect(r.json.referred).toEqual([{ id: cards[0].id, step: 2, sel: cards[0].sel, cause: "letter", record: `${LOG}/${cards[0].id}.json` }]);
     expect(r.json.records).toEqual([`${LOG}/${cards[0].id}.json`, `${LOG}/${cards[1].id}.json`]);
     expect(readdirSync(comments)).toEqual([`001-${cards[0].id}.md`, `002-${cards[1].id}.md`]);
-    expect(readFileSync(join(comments, `001-${cards[0].id}.md`), "utf8")).toMatch(/^\*\*The agents referred a question to you/);
+    expect(readFileSync(join(comments, `001-${cards[0].id}.md`), "utf8")).toMatch(/^<!-- jig:agent-referral step=2 card=[0-9a-f]{8}-\d+ -->\n\n\*\*The agents referred a question to you/);
     expect(readFileSync(join(comments, `002-${cards[1].id}.md`), "utf8")).toContain(`/decide 2 A card:${cards[1].sel}`);
     expect(readFileSync(join(root, PLAN), "utf8")).toContain("### Decision (Step 2) — Agent (pm): accept both forms");
     expect(readJson(join(root, LOG, `${cards[1].id}.json`)).answer.at).toBe(AT);
