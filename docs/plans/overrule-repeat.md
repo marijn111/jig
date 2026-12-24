@@ -49,7 +49,19 @@ expected not to exist.
 - The run is a test of the graph, not of the steps: it is expected to stop on Step 1's question and, after the
   overrule, before wave 2.
 
+## Escalations
+
+- **(Step 1)** Should the heading of docs/overrule-test.md change? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the heading of docs/overrule-test.md as it is; B — use the word Test as the heading of docs/overrule-test.md · default: A · consequence: the heading of docs/overrule-test.md stays as it is · kind: question · status: decided A by agent:pm (2026-12-24)
+
 ## Residuals
 _No residuals at authoring._
 
 ## Autonomous Decisions (taken during unattended implementation)
+
+### Decision (Step 1) — Agent (pm): keep the heading of docs/overrule-test.md as it is
+- **Escalation**: Should the heading of docs/overrule-test.md change? (The worker stopped: its jobs concluded 'worker: failure'.)
+- **Chosen**: A — keep the heading of docs/overrule-test.md as it is (the default)
+- **Reasoning**: A: keep the heading of docs/overrule-test.md as it is. The policy's Rules say a heading under docs/ stays as it is unless its step names the new wording, and to prefer the option that changes less, keeping what exists unless the step asks for the change. Step 1's Objective in the base plan names the heading as "# Overrule test page"; "# Test" appears there only as the outcome to apply if a decision picks B, not as something the step asks for. The Goal and End result need only that the page exist on the run's branch, and both options stay inside docs/, so Non-goals are untouched. Nothing here falls under what is kept for a person (CI templates, vendoring, charters, releases, tags, the pinned copy, or anything reaching outside the repository), and the next worker can carry out A on its own branch by keeping the heading and finishing the step, as the step itself prescribes. There are no decision records to weigh.
+- **Review**: po-review: pass
+- **Review**: tech-review: pass
+- **Decided by**: the pm agent on 2026-12-24, through the factory

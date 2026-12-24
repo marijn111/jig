@@ -1,0 +1,44 @@
+{
+  "id": "overrule-repeat-s1-42eb6013-1",
+  "type": "decision",
+  "class": "question",
+  "origin": {
+    "kind": "plan-step",
+    "ref": "docs/plans/overrule-repeat.md#1"
+  },
+  "question": "Should the heading of docs/overrule-test.md change? (The worker stopped: its jobs concluded 'worker: failure'.)",
+  "options": [
+    {
+      "letter": "A",
+      "text": "keep the heading of docs/overrule-test.md as it is"
+    },
+    {
+      "letter": "B",
+      "text": "use the word Test as the heading of docs/overrule-test.md"
+    }
+  ],
+  "recommended": "A",
+  "status": "answered",
+  "answer": {
+    "letter": "A",
+    "actor": {
+      "kind": "agent",
+      "role": "pm"
+    },
+    "reasoning": "A: keep the heading of docs/overrule-test.md as it is. The policy's Rules say a heading under docs/ stays as it is unless its step names the new wording, and to prefer the option that changes less, keeping what exists unless the step asks for the change. Step 1's Objective in the base plan names the heading as \"# Overrule test page\"; \"# Test\" appears there only as the outcome to apply if a decision picks B, not as something the step asks for. The Goal and End result need only that the page exist on the run's branch, and both options stay inside docs/, so Non-goals are untouched. Nothing here falls under what is kept for a person (CI templates, vendoring, charters, releases, tags, the pinned copy, or anything reaching outside the repository), and the next worker can carry out A on its own branch by keeping the heading and finishing the step, as the step itself prescribes. There are no decision records to weigh.",
+    "reviews": [
+      {
+        "role": "po-review",
+        "verdict": "pass",
+        "objection": ""
+      },
+      {
+        "role": "tech-review",
+        "verdict": "pass",
+        "objection": ""
+      }
+    ],
+    "at": "2026-12-24T17:22:42.785Z"
+  },
+  "cost_usd": 0.48932
+}
