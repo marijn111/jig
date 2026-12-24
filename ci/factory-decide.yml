@@ -6,11 +6,12 @@ name: factory-decide
 # newest blocked report on that issue, as the decision relay does, reads the run branch's open escalations as cards
 # (card.mjs), and has the PM agent and its reviewer agents answer the delegable ones (answer-chain.mjs), each role in
 # its own confined session. It holds no write token, and its checkouts keep no credentials. The `record` job runs no
-# model: under the relay's lock it re-derives the cards and records only what still holds (agent-record.mjs),
-# commits and pushes anvil/<slug>, posts one comment per answer, then resumes the run as the relay does: the next
-# blocked report while a person's question remains, else a dispatch of the stopped wave. jig/bin, the config, the
-# charters, the policy and the decision records come from the default branch, never from the run branch. Nothing runs
-# while the repository variable JIG_PAUSE is set or the issue carries the `jig-overruled` label.
+# model: under the graph's lock (`jig-graph-<plan>`), after any wave in progress, it re-derives the cards and records
+# only what still holds (agent-record.mjs), commits and pushes anvil/<slug>, posts one comment per answer, then resumes
+# the run as the relay does: the next blocked report while a person's question remains, else a dispatch of the stopped
+# wave. jig/bin, the config, the charters, the policy and the decision records come from the default branch, never
+# from the run branch. Nothing runs while the repository variable JIG_PAUSE is set or the issue carries the
+# `jig-overruled` label, and nothing is dispatched when that label lands while the job records.
 
 on:
   workflow_dispatch:
@@ -37,6 +38,7 @@ jobs:
       issues: read
     outputs:
       answered: ${{ steps.chain.outputs.answered }}
+      plan: ${{ steps.blocked.outputs.plan }}
     steps:
       - name: Check the issue input
         env:
@@ -236,7 +238,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: decision-relay-${{ inputs.issue }}
+      group: jig-graph-${{ needs.answer.outputs.plan }}
       cancel-in-progress: false
       queue: max
     permissions:
@@ -353,6 +355,18 @@ jobs:
             echo "max_parallel=$max_parallel"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Check the plan matches the lock
+        if: ${{ steps.blocked.outputs.go == 'true' }}
+        env:
+          FOUND: ${{ steps.blocked.outputs.plan }}
+          LOCKED: ${{ needs.answer.outputs.plan }}
+        run: |
+          set -euo pipefail
+          if [[ "$FOUND" != "$LOCKED" ]]; then
+            echo "::error::the blocked report now names $FOUND, not $LOCKED, whose lock this job holds, so nothing is recorded"
+            exit 1
+          fi
+
       - name: Download the bundle
         if: ${{ steps.blocked.outputs.go == 'true' }}
         uses: actions/download-artifact@v4
@@ -414,6 +428,7 @@ jobs:
         if: ${{ steps.blocked.outputs.go == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           ISSUE: ${{ inputs.issue }}
           PLAN: ${{ steps.blocked.outputs.plan }}
           BASE: ${{ steps.blocked.outputs.base }}
@@ -450,6 +465,16 @@ jobs:
               if [[ ! "$WAVE" =~ ^[1-9][0-9]*$ ]]; then
                 gh issue comment "$ISSUE" --body "The factory recorded its answers, but the plan's waves could not be computed, so the run was not dispatched again. Dispatch anvil-graph.yml by hand." > /dev/null
                 exit 1
+              fi
+              rc=0
+              labelled="$(gh api "repos/$REPO/issues/$ISSUE/labels?per_page=100" --jq 'any(.[]; (.name | ascii_downcase) == "jig-overruled")')" || rc=$?
+              if [[ "$rc" != 0 || ( "$labelled" != true && "$labelled" != false ) ]]; then
+                gh issue comment "$ISSUE" --body "The factory's answers are recorded, but the labels of this issue could not be read, so the run is not dispatched again ([factory run]($RUN_URL)). Dispatch anvil-graph.yml by hand with plan \`$PLAN\` and wave $WAVE unless this issue carries \`jig-overruled\`." > /dev/null
+                exit 1
+              fi
+              if [[ "$labelled" == true ]]; then
+                gh issue comment "$ISSUE" --body "The factory's answers are recorded, but this issue now carries \`jig-overruled\`, so the run is not dispatched again. A person resumes it." > /dev/null
+                exit 0
               fi
               gh workflow run anvil-graph.yml -f plan="$PLAN" -f base="$BASE" -f wave="$WAVE" -f workers="$WORKERS" -f max_parallel="$MAX_PARALLEL" || {
                 gh issue comment "$ISSUE" --body "The factory recorded its answers, but dispatching wave $WAVE failed ([factory run]($RUN_URL)). Dispatch anvil-graph.yml by hand with plan \`$PLAN\` and wave $WAVE." > /dev/null

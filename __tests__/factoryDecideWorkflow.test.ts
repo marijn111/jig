@@ -13,7 +13,7 @@ import { JIG, hostConfig } from "./paths";
 /**
  * Contract for `ci/factory-decide.yml`: rendered only for a project with a factory section, dispatched with an issue,
  * it answers the run's delegable cards in a job with no write token, then records, comments and resumes the run in a
- * job that runs no model, under the decision relay's lock. The scripts run here under `bash -e`, in job order, against
+ * job that runs no model, under the graph's lock for the plan. The scripts run here under `bash -e`, in job order, against
  * a seeded origin, with `gh` and `claude` stubbed and jig's own bins pinned from the default branch.
  */
 
@@ -59,6 +59,7 @@ const UPLOAD = "Upload the bundle and the session rows";
 const DOWNLOAD = "Download the bundle";
 const RECORD = "Record the answers on the integration branch";
 const TAIL = "Post the answers, then ask the next question or dispatch the run again";
+const GUARD = "Check the plan matches the lock";
 const ARTIFACT = "factory-decide-${{ github.run_id }}";
 
 const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "jig-factory-decide-")));
@@ -110,14 +111,14 @@ describe("the factory-decide workflow", () => {
     expect(wf.concurrency).toEqual({ group: "factory-decide-${{ inputs.issue }}", "cancel-in-progress": false });
   });
 
-  it("has two jobs: answer, which may only read, and record, which writes after it under the relay's lock", () => {
+  it("has two jobs: answer, which may only read, and record, which writes after it under the graph's lock", () => {
     expect(Object.keys(wf.jobs)).toEqual(["answer", "record"]);
     expect(answer.permissions).toEqual({ contents: "read", issues: "read" });
     expect(record.permissions).toEqual({ contents: "write", issues: "write", actions: "write" });
     expect(answer.concurrency).toBeUndefined();
-    expect(record.concurrency).toEqual({ group: "decision-relay-${{ inputs.issue }}", "cancel-in-progress": false, queue: "max" });
+    expect(record.concurrency).toEqual({ group: "jig-graph-${{ needs.answer.outputs.plan }}", "cancel-in-progress": false, queue: "max" });
     expect(record.needs).toBe("answer");
-    expect(answer.outputs).toEqual({ answered: "${{ steps.chain.outputs.answered }}" });
+    expect(answer.outputs).toEqual({ answered: "${{ steps.chain.outputs.answered }}", plan: "${{ steps.blocked.outputs.plan }}" });
     expect(answer["timeout-minutes"]).toBe(60);
     expect(record["timeout-minutes"]).toBe(15);
   });
@@ -342,7 +343,7 @@ type Ran = { name: string; outcome: Outcome; stdout: string; stderr: string };
 /** Resolves the `${{ }}` expressions a step's env holds, from the run's inputs and the job's step outputs. */
 function resolve(value: string, outputs: Record<string, Record<string, string>>, secret: string) {
   return value.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_, expr: string) => {
-    const fixed: Record<string, string> = { "inputs.issue": "42", "github.token": "gh-token", "github.repository": "o/r", "github.server_url": "https://github.com", "github.run_id": "9", "secrets.CLAUDE_CODE_OAUTH_TOKEN": secret };
+    const fixed: Record<string, string> = { "inputs.issue": "42", "needs.answer.outputs.plan": PLAN, "github.token": "gh-token", "github.repository": "o/r", "github.server_url": "https://github.com", "github.run_id": "9", "secrets.CLAUDE_CODE_OAUTH_TOKEN": secret };
     if (expr in fixed) return fixed[expr];
     const m = /^steps\.([\w-]+)\.outputs\.(\w+)$/.exec(expr);
     if (m) return outputs[m[1]]?.[m[2]] ?? "";
@@ -728,20 +729,21 @@ process.exit(${code});
   });
 });
 
-describe("the factory-decide tail", () => {
-  /** Runs the last record step alone with `next` and `wave` as agent-record answered, and `bodies` as the comments. */
-  function tail(next: string, wave: string, { bodies = ["001-a.md"], env = {} }: { bodies?: string[]; env?: Record<string, string> } = {}) {
-    const o = seedOrigin({});
-    const temp = join(o.dir, "temp");
-    mkdirSync(join(temp, "comments"), { recursive: true });
-    for (const b of bodies) writeFileSync(join(temp, "comments", b), `body ${b}\n`);
-    const res = spawnSync("bash", ["-e", "-c", step(record, TAIL).run ?? ""], {
-      encoding: "utf8",
-      env: { PATH: `${o.bin}:${process.env.PATH}`, RUNNER_TEMP: temp, GH_DIR: o.dir, GH_TOKEN: "t", ISSUE: "42", PLAN, BASE: "main", WORKERS: "actions", MAX_PARALLEL: "3", NEXT: next, WAVE: wave, RUN_URL: "https://github.com/o/r/actions/runs/9", ...env },
-    });
-    return { res, calls: writes(o), posted: posted(o) };
-  }
+/** Runs the last record step alone with `next` and `wave` as agent-record answered, and `bodies` as the comments. */
+function tail(next: string, wave: string, { bodies = ["001-a.md"], env = {}, labels }: { bodies?: string[]; env?: Record<string, string>; labels?: string[] } = {}) {
+  const o = seedOrigin({});
+  if (labels) writeFileSync(join(o.dir, "labels.json"), JSON.stringify(labels.map(name => ({ name }))));
+  const temp = join(o.dir, "temp");
+  mkdirSync(join(temp, "comments"), { recursive: true });
+  for (const b of bodies) writeFileSync(join(temp, "comments", b), `body ${b}\n`);
+  const res = spawnSync("bash", ["-e", "-c", step(record, TAIL).run ?? ""], {
+    encoding: "utf8",
+    env: { PATH: `${o.bin}:${process.env.PATH}`, RUNNER_TEMP: temp, GH_DIR: o.dir, GH_TOKEN: "t", REPO: "o/r", ISSUE: "42", PLAN, BASE: "main", WORKERS: "actions", MAX_PARALLEL: "3", NEXT: next, WAVE: wave, RUN_URL: "https://github.com/o/r/actions/runs/9", ...env },
+  });
+  return { res, calls: writes(o), posted: posted(o) };
+}
 
+describe("the factory-decide tail", () => {
   it("posts every body in order before it dispatches", () => {
     const { res, calls, posted: text } = tail("dispatch", "2", { bodies: ["002-b.md", "001-a.md", "010-c.md"] });
     expect(res.status, res.stderr).toBe(0);
@@ -791,6 +793,59 @@ describe("the factory-decide tail", () => {
     expect(res.status).toBe(1);
     expect(calls.at(-1)).toMatch(/^issue comment 42 --body The factory recorded its answers, but the next open question could not be rendered/);
     expect(calls.some(c => c.startsWith("workflow run"))).toBe(false);
+  });
+});
+
+describe("factory-decide — recording under the graph's lock", () => {
+  it("refuses a blocked report for another plan than the lock's", () => {
+    const guard = step(record, GUARD);
+    expect(index(record, GUARD)).toBe(index(record, BLOCKED) + 1);
+    expect(guard.if).toBe("${{ steps.blocked.outputs.go == 'true' }}");
+    expect(guard.env).toEqual({ FOUND: "${{ steps.blocked.outputs.plan }}", LOCKED: "${{ needs.answer.outputs.plan }}" });
+    const check = (found: string, locked: string) => spawnSync("bash", ["-e", "-c", guard.run ?? ""], { encoding: "utf8", env: { PATH: process.env.PATH, FOUND: found, LOCKED: locked } });
+    const other = check("docs/plans/other.md", PLAN);
+    expect(other.status).toBe(1);
+    expect(other.stdout.trim()).toBe(`::error::the blocked report now names docs/plans/other.md, not ${PLAN}, whose lock this job holds, so nothing is recorded`);
+    const same = check(PLAN, PLAN);
+    expect(same.status).toBe(0);
+    expect(same.stdout).toBe("");
+
+    const o = seedOrigin({});
+    expect(runJob(o, "answer").failed).toBe(false);
+    writeFileSync(join(o.dir, "comments.json"), JSON.stringify([
+      { user: { login: "github-actions[bot]" }, created_at: "2026-12-22T09:30:00Z", body: `${MARKER}\nStep 3 stopped.` },
+      { user: { login: "github-actions[bot]" }, created_at: "2026-12-22T10:30:00Z", body: "<!-- jig:blocked plan=docs/plans/other.md branch=anvil/other base=main -->\nStep 1 stopped." },
+    ]));
+    const head = git(o.origin, ["rev-parse", BRANCH]);
+    const r = runJob(o, "record");
+    expect(r.failed).toBe(true);
+    expect(outcomesOf(r)[GUARD]).toBe("failure");
+    expect(ranAs(r, GUARD).stdout).toContain("::error::the blocked report now names docs/plans/other.md, not docs/plans/retry.md");
+    expect([outcomesOf(r)[DOWNLOAD], outcomesOf(r)[RECORD], outcomesOf(r)[TAIL]]).toEqual(["skipped", "skipped", "skipped"]);
+    expect(git(o.origin, ["rev-parse", BRANCH])).toBe(head);
+    expect(writes(o)).toEqual([]);
+  });
+
+  it("records the answers but dispatches nothing when the issue carries jig-overruled by then", () => {
+    const NOT_DISPATCHED = "issue comment 42 --body The factory's answers are recorded, but this issue now carries `jig-overruled`, so the run is not dispatched again. A person resumes it.";
+    for (const label of ["jig-overruled", "JIG-Overruled"]) {
+      const on = tail("dispatch", "2", { bodies: ["001-a.md", "002-b.md"], labels: ["needs-decision", label] });
+      expect(on.res.status, on.res.stderr).toBe(0);
+      expect(on.calls.map(c => c.replace(/ --body-file .*\//, " --body-file "))).toEqual(["issue comment 42 --body-file 001-a.md", "issue comment 42 --body-file 002-b.md", NOT_DISPATCHED]);
+      expect(on.calls.some(c => c.startsWith("workflow run"))).toBe(false);
+      expect(on.posted).toContain("body 001-a.md");
+    }
+    const off = tail("dispatch", "2", { labels: ["needs-decision"] });
+    expect(off.res.status, off.res.stderr).toBe(0);
+    expect(off.calls.slice(1)).toEqual([
+      `workflow run anvil-graph.yml -f plan=${PLAN} -f base=main -f wave=2 -f workers=actions -f max_parallel=3`,
+      "issue edit 42 --remove-label needs-decision",
+      expect.stringMatching(/^issue comment 42 --body The factory's answers are recorded\. Wave 2 of `docs\/plans\/retry\.md` is dispatched again/),
+    ]);
+    const unread = tail("dispatch", "2", { env: { GH_LABELS_FAIL: "1" } });
+    expect(unread.res.status).toBe(1);
+    expect(unread.calls.some(c => c.startsWith("workflow run"))).toBe(false);
+    expect(unread.calls.at(-1)).toMatch(/^issue comment 42 --body The factory's answers are recorded, but the labels of this issue could not be read, so the run is not dispatched again/);
   });
 });
 
