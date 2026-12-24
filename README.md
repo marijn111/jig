@@ -219,6 +219,18 @@ already on 3000 nor a second server Playwright would start can answer for the bu
    project with a `factory` section lets an agent answer the questions it delegates first ([Decisions by an
    agent](#decisions-by-an-agent)).
 
+**One writer at a time.** A graph run holds the lock `jig-graph-<plan>` from its first job to its last, with
+`queue: max`, and is titled `anvil-graph <plan> wave <N>`. The relay's and the factory's `record` jobs wait on the same
+lock, so jig's writers of the run branch take turns: none of them moves it while a wave runs. `queue: max` on every
+member keeps each waiter: with the default, the next wave queuing would cancel a recording already waiting. A
+duplicate dispatch of a wave (by hand, or a re-run), which now waits behind that wave instead of being dropped, finds
+every step stamped `✅ DONE` and runs none; it then dispatches no next wave while a run of that next wave is already
+waiting, so in the usual order later waves do not run twice. A push from outside the lock, a person's own included,
+can still move the branch during a wave: publish then fails with "moved during this wave", naming the wave's start and
+the branch's tip, and the wave's work stays on its step branches. A re-run of publish treats the branch as pushed when
+it holds publish's own commits followed only by recorded answers (`decide(` commits), and fails saying so when it holds
+them under other commits.
+
 **An escalation line.** Each open question in a plan's `## Escalations` chapter, whether a worker wrote it or
 integrate did, is one line:
 
@@ -400,13 +412,18 @@ cards (`bin/card.mjs`, `jig-card`), classifies each, and runs the agents on the 
 person; `po-review` and `tech-review` attack the answer, and `designer` joins when one of the card's paths matches
 `factory.uiPaths`. On an objection the PM revises once and every reviewer runs again; a second objection refers the
 card, with both answers and every objection. Its `record` job holds the write token (`contents`, `issues` and
-`actions: write`) and runs no model. It takes the relay's lock (`decision-relay-<issue>`), treats the `answer` job's
-bundle as untrusted, re-derives the open cards and their classes from the plan and the default branch's config,
-and records an answer (`bin/agent-record.mjs`, `jig-agent-record`) only on a card that is still open and
+`actions: write`) and runs no model. It waits on the graph's lock, `jig-graph-<plan>`, so it records after any wave
+in progress ([One writer at a time](#the-graph)). `JIG_PAUSE` is read before that wait, so setting it does
+not stop a recording already waiting on the lock. When the blocked report it finds again names another plan than the
+one whose lock it holds, it records nothing and says so only in its run's log, with an `::error::`. It treats the
+`answer` job's bundle as untrusted, re-derives the open cards and their classes from the plan and the default branch's
+config, and records an answer (`bin/agent-record.mjs`, `jig-agent-record`) only on a card that is still open and
 delegable, with a pickable letter and a `pass` from every reviewer it requires. It commits the plan and the decision
 records to `anvil/<slug>` and posts one comment per answer or referral. When it recorded an answer, it then resumes
 the run as the relay does: the next blocked report while a person's question remains, else a dispatch of the first
-wave with an unfinished step. When it recorded only referrals, it stops after their comments, and the questions wait
+wave with an unfinished step. The relay labels an overrule at once, so `jig-overruled` can land while the factory
+records: it then finishes recording, comments that its answers are recorded, and dispatches nothing. When it recorded
+only referrals, it stops after their comments, and the questions wait
 for a person.
 A comment it cannot post stops it before the dispatch, so a person dispatches by hand. Only the report job starts
 the workflow, so an agent's answer never starts another round, and one run of it per issue waits at most.
@@ -542,9 +559,16 @@ first word; a note that names a card anywhere else, a quote-reply of the agent's
 type the selector at the start. Without a selector, `/decide <step> <letter>` answers the step's first open
 question, as always, and overrules only when the step has none and exactly one agent answer no person has
 overruled; with two, it is refused and lists the selectors. The agent's own letter is refused as nothing to
-overrule. The relay records the person's answer with an `Overrules` line, marks the decision record `overruled`
-(with the person's letter, login and date), labels the issue `jig-overruled` (creating the label when missing) and
-comments: the run stops before its next wave; a step that already ran on the agent's answer stays done until a
+overrule. The relay runs as two jobs. The first, `relay`, finds the blocked report and asks `decide.mjs`, on a scratch
+checkout, whether the answer overrules an agent's; if it does, it labels the issue `jig-overruled` at once, before the
+recording, so the graph stops before its next wave. It never writes the run branch. The second, `record`, waits
+on `jig-graph-<plan>`, which a graph run holds from its first job to its last, then records, comments and resumes as
+before, so an answer posted while a wave runs is confirmed when that run ends. An overrule, and any answer that names
+its card, is recorded even when that run ended on a newer question: the first job adds the overruled card to an
+overrule that names none. Any other answer older than the open question is refused, and an overrule is then repeated
+with its card. `record` records the person's answer with an `Overrules` line, marks the decision record `overruled`
+(with the person's letter, login and date), labels the issue `jig-overruled` again (creating the label when missing)
+and comments: the run stops before its next wave; a step that already ran on the agent's answer stays done until a
 person removes its `✅ DONE` stamp on `anvil/<slug>` and dispatches its wave again; with no wave left, the run's pull
 request rests on the overruled answer; and the `gh workflow run anvil-graph.yml …` line that resumes the run by hand
 once the label is removed. It still posts the next blocked report while questions remain, and it never dispatches.
@@ -556,11 +580,13 @@ costs only the record's update. When adding the label fails, the comment says th
 
 `jig-overruled` is the stop. publish reads it (case-insensitively) only when it is about to dispatch, before the
 retry of a wave whose runner died and before the next wave; with it, publish dispatches neither, comments that the
-run stopped before that wave, and removes the label. Re-running that run's publish job dispatches the stopped wave,
-as resuming by hand does. A failed read of the labels fails publish, so the report job reports the stop.
-`factory-decide.yml` does nothing while the issue carries the label, so no agent answer resumes an overruled run. A
+run stopped before that wave, and removes the label. Re-running that run's publish job after the overrule was
+recorded treats the branch as pushed, and dispatches the stopped wave once `jig-overruled` is off the issue (recording
+the overrule puts it back), as resuming by hand does. A failed read of the labels fails publish, so the report job reports the stop.
+`factory-decide.yml` does nothing while the issue carries the label, so no agent answer resumes an overruled run, and
+it dispatches nothing when the label appears while it records. A
 person's answer to another open question resumes the run and removes the label, as their go-ahead. An overrule
-recorded after publish read the label lets that one dispatch through; the next wave boundary stops the run.
+labelled after publish read the label lets that one dispatch through; the next wave boundary stops the run.
 
 **The decision records.** Each answered card writes `<factory.log>/<id>.json` on `anvil/<slug>`:
 `{ id, type: "decision", class, origin, question, options, recommended, status, answer, cost_usd }`, `status` being

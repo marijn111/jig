@@ -73,10 +73,9 @@ function write(root: string, files: Record<string, string>) {
   }
 }
 
-const recordName = (escalations: string[], question = RETRY_Q) => {
-  const entry = parseEscalations(fixturePlan(escalations)).find((e: { step: number; question: string }) => e.step === 2 && e.question === question);
-  return `${cardId(PLAN, entry)}.json`;
-};
+const entryOf = (escalations: string[], question: string) => parseEscalations(fixturePlan(escalations)).find((e: { step: number; question: string; sel: string }) => e.step === 2 && e.question === question);
+const recordName = (escalations: string[], question = RETRY_Q) => `${cardId(PLAN, entryOf(escalations, question))}.json`;
+const selOf = (escalations: string[], question = RETRY_Q) => entryOf(escalations, question)?.sel ?? "";
 
 type Setup = { escalations: string[]; config?: Record<string, unknown>; records?: Record<string, string>; extra?: (seed: string) => void };
 
@@ -109,10 +108,15 @@ function relayRepo({ escalations, config = { factory: { log: LOG } }, records = 
   mkdirSync(bin);
   writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$GH_LOG"
+filter="" prev=""
+for a in "$@"; do [[ "$prev" == --jq ]] && filter="$a"; prev="$a"; done
+respond() { if [[ -n "$filter" ]]; then jq -r "$filter" <<< "$1"; else printf '%s\\n' "$1"; fi; }
 case "$1 $2" in
   "issue edit") [[ -z "\${GH_LABEL_FAIL:-}" || "$*" != *--add-label* ]] || exit 1 ;;
   "label create") [[ -z "\${GH_LABEL_FAIL:-}" ]] || exit 1 ;;
   "workflow run") [[ -z "\${GH_DISPATCH_FAIL:-}" ]] || exit 1 ;;
+  "api repos/o/r/issues/42/comments") respond "\${GH_COMMENTS:-[]}" ;;
+  "api repos/o/r/collaborators/"*) respond '{"permission": "write"}' ;;
 esac
 exit 0
 `);
@@ -126,14 +130,13 @@ exec ${JSON.stringify(process.execPath)} "$@"
 }
 
 const wf = loadWorkflow<Workflow>("decision-relay.yml");
-const steps = wf.jobs.relay.steps;
-const script = (name: string) => steps.find(s => s.name === name)?.run ?? "";
+const script = (name: string, job = "record") => wf.jobs[job].steps.find(s => s.name === name)?.run ?? "";
 
-function run(r: ReturnType<typeof relayRepo>, name: string, env: Record<string, string>) {
-  return spawnSync("bash", ["-e", "-c", script(name)], { cwd: r.work, encoding: "utf8", env: { ...GIT_ENV, PATH: `${r.bin}:${process.env.PATH}`, GH_LOG: r.ghLog, NODE_LOG: r.nodeLog, RUNNER_TEMP: r.temp, ...env } });
+function run(r: ReturnType<typeof relayRepo>, name: string, env: Record<string, string>, job = "record") {
+  return spawnSync("bash", ["-e", "-c", script(name, job)], { cwd: r.work, encoding: "utf8", env: { ...GIT_ENV, PATH: `${r.bin}:${process.env.PATH}`, GH_LOG: r.ghLog, NODE_LOG: r.nodeLog, RUNNER_TEMP: r.temp, ...env } });
 }
 
-/** Runs the pin step, the record step and the last step, as the relay does after it found the blocked report. */
+/** Runs the pin step, the record step and the last step, as the record job does after it found the blocked report. */
 function relay(setup: Setup, said: string, more: Record<string, string> = {}) {
   const r = relayRepo(setup);
   const output = join(r.dir, "output");
@@ -362,5 +365,161 @@ describe("decision-relay — the decision log", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatch(/^issue comment 42 --body Not recorded: decide\.mjs failed \(exit 2\): `ENOENT: no such file or directory[^`]*gone\.md'`\.$/);
     expect(readFileSync(output, "utf8")).toBe("");
+  });
+});
+
+const outputsOf = (file: string) => Object.fromEntries(readFileSync(file, "utf8").split("\n").filter(Boolean).map(l => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+const tipOf = (r: ReturnType<typeof relayRepo>) => git(r.origin, ["rev-parse", BRANCH]);
+const apiFree = (r: ReturnType<typeof relayRepo>) => ghCalls(r).filter(c => !c.startsWith("api "));
+
+/** Runs the pin step and "Mark an overrule at once" from the relay job, on a repo set up by `setup` or given. */
+function mark(setup: Setup | ReturnType<typeof relayRepo>, said: string, more: Record<string, string> = {}) {
+  const r = "origin" in setup ? setup : relayRepo(setup);
+  const output = join(r.dir, "mark-output");
+  writeFileSync(output, "");
+  const pin = run(r, "Pin jig/bin", { GITHUB_SHA: r.sha, GITHUB_OUTPUT: output }, "relay");
+  if (pin.status !== 0) throw new Error(`pin: ${pin.stderr}`);
+  const before = tipOf(r);
+  const res = run(r, "Mark an overrule at once", { GH_TOKEN: "t", ISSUE: "42", BODY: said, ACTOR: "octocat", PLAN, BRANCH, GITHUB_OUTPUT: output, ...more }, "relay");
+  const outputs = outputsOf(output);
+  return { r, res, before, outputs, answer: "answer" in outputs ? (JSON.parse(outputs.answer) as string) : undefined };
+}
+
+describe("decision-relay — the overrule mark", () => {
+  it("labels an overrule at once and leaves the run branch as it was", () => {
+    const { r, res, before, answer } = mark({ escalations: [AGENT] }, "/decide 2 A");
+    expect(res.status, res.stderr).toBe(0);
+    expect(ghCalls(r)).toEqual([
+      "label create jig-overruled --color B60205 --description A person overruled an agent's answer: the run stops before its next wave",
+      "issue edit 42 --add-label jig-overruled",
+    ]);
+    expect(tipOf(r)).toBe(before);
+    expect(answer).toBe(`/decide 2 A card:${selOf([AGENT])}`);
+  });
+
+  it("hands on the card an overrule leaves out", () => {
+    const sel = selOf([AGENT]);
+    const handed = (said: string) => {
+      const { res, answer } = mark({ escalations: [AGENT] }, said);
+      expect(res.status, res.stderr).toBe(0);
+      return answer;
+    };
+    expect(handed("/decide 2 A go left\nand keep $& as it is")).toBe(`/decide 2 A card:${sel} go left\nand keep $& as it is`);
+    expect(handed("/decide 2 A cards are fine")).toBe(`/decide 2 A card:${sel} cards are fine`);
+    for (const said of [`/decide 2 A card:${sel} go`, `/decide 2 A card ${sel} go`, `/decide 2 A\ncard:${sel}`]) expect(handed(said), said).toBe(said);
+    const odd = mark({ escalations: [AGENT] }, "/decide 2 A\r\nkeep \u2028 this, \u0085 and \u2029 that");
+    expect(odd.answer).toBe(`/decide 2 A card:${sel}\r\nkeep \u2028 this, \u0085 and \u2029 that`);
+    expect(odd.outputs.answer).not.toMatch(/[\r\u0085\u2028\u2029]/);
+  });
+
+  it("adds no label for an ordinary answer or a refused one", () => {
+    for (const [escalations, said] of [[[OPEN_2], "/decide 2 A"], [[AGENT], "/decide 2 Z"]] as const) {
+      const { r, res, before, outputs } = mark({ escalations: [...escalations] }, said);
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toMatch(/^::notice::/m);
+      expect(ghCalls(r)).toEqual([]);
+      expect(outputs.answer).toBeUndefined();
+      expect(tipOf(r)).toBe(before);
+    }
+  });
+
+  it("warns and still hands over to the record job when the peek fails", () => {
+    const gone = mark({ escalations: [AGENT] }, "/decide 2 A", { BRANCH: "anvil/gone" });
+    expect(gone.res.status, gone.res.stderr).toBe(0);
+    expect(gone.res.stdout.split("\n").filter(l => l.startsWith("::warning::"))).toHaveLength(1);
+    expect(ghCalls(gone.r)).toEqual([]);
+    expect(gone.outputs.answer).toBeUndefined();
+
+    const unlabelled = mark({ escalations: [AGENT] }, "/decide 2 A", { GH_LABEL_FAIL: "1" });
+    expect(unlabelled.res.status, unlabelled.res.stderr).toBe(0);
+    expect(unlabelled.res.stdout.split("\n").filter(l => l.startsWith("::warning::"))).toEqual([
+      "::warning::the jig-overruled label could not be added to issue #42 now, so the record job adds it again when it records the overrule",
+    ]);
+    expect(unlabelled.answer).toBe(`/decide 2 A card:${selOf([AGENT])}`);
+  });
+});
+
+describe("decision-relay — recording under the graph's lock", () => {
+  it("refuses a blocked report for another plan than the lock's", () => {
+    const r = relayRepo({ escalations: [AGENT] });
+    const other = run(r, "Check the plan matches the lock", { GH_TOKEN: "t", ISSUE: "42", FOUND: "docs/plans/other.md", LOCKED: PLAN });
+    expect(other.status).toBe(1);
+    expect(ghCalls(r)).toEqual(["issue comment 42 --body Not recorded: the blocked report this answers now names `docs/plans/other.md`, not `docs/plans/fix.md`. Read the open question and answer again."]);
+    rmSync(r.ghLog);
+    const same = run(r, "Check the plan matches the lock", { GH_TOKEN: "t", ISSUE: "42", FOUND: PLAN, LOCKED: PLAN });
+    expect(same.status, same.stderr).toBe(0);
+    expect(ghCalls(r)).toEqual([]);
+  });
+});
+
+describe("decision-relay — a newer question", () => {
+  const MARKER = "<!-- jig:blocked plan=docs/plans/fix.md branch=anvil/fix base=main workers=actions max_parallel=3 -->";
+  const BOT = "github-actions[bot]";
+  const COMMENTS = JSON.stringify([
+    { user: { login: BOT }, body: `${MARKER}\nfirst`, created_at: "2026-12-24T09:00:00Z" },
+    { user: { login: BOT }, body: `${MARKER}\nnewer`, created_at: "2026-12-24T10:30:00Z" },
+  ]);
+
+  /** Runs the record job's pin, find, guard, record and ask steps on an answer written before the newest blocked report. */
+  function record(r: ReturnType<typeof relayRepo>, said: string) {
+    const output = join(r.dir, "record-output");
+    writeFileSync(output, "");
+    const pin = run(r, "Pin jig/bin", { GITHUB_SHA: r.sha, GITHUB_OUTPUT: output });
+    if (pin.status !== 0) throw new Error(`pin: ${pin.stderr}`);
+    const find = run(r, "Find the blocked report this answers", { GH_TOKEN: "t", REPO: "o/r", ISSUE: "42", ACTOR: "octocat", BODY: said, COMMENT_AT: "2026-12-24T10:00:00Z", GH_COMMENTS: COMMENTS, GITHUB_OUTPUT: output });
+    if (find.status !== 0) return { find };
+    const o = outputsOf(output);
+    const guard = run(r, "Check the plan matches the lock", { GH_TOKEN: "t", ISSUE: "42", FOUND: o.plan, LOCKED: PLAN });
+    expect(guard.status, guard.stderr).toBe(0);
+    const decided = run(r, "Record the decision on the integration branch", { GH_TOKEN: "t", ISSUE: "42", BODY: said, ACTOR: "octocat", PLAN: o.plan, BRANCH: o.branch, LOG: o.log, GITHUB_OUTPUT: output });
+    if (decided.status !== 0) return { find, decided };
+    const d = outputsOf(output);
+    const next = run(r, "Ask the next question, or dispatch the run again", {
+      GH_TOKEN: "t", ISSUE: "42", PLAN: o.plan, BRANCH: o.branch, BASE: o.base, WORKERS: o.workers, MAX_PARALLEL: o.max_parallel,
+      STEP: d.step, WAVE: d.wave, REMAINING: d.remaining, OVERRULED: d.overruled, RUN_URL,
+    });
+    return { find, decided, next, outputs: d };
+  }
+
+  const expectOverruleRecorded = (r: ReturnType<typeof relayRepo>, result: ReturnType<typeof record>) => {
+    expect(result.next?.status, result.next?.stderr ?? result.decided?.stderr ?? result.find.stderr).toBe(0);
+    expect(result.outputs).toMatchObject({ step: "2", overruled: "true", remaining: "1" });
+    const plan = onBranch(r, PLAN);
+    expect(plan).toContain("- **Overrules**: the pm agent's B");
+    expect(plan).toContain(`${RETRY_Q} · options: A — use one retry; B — use two retries · default: A · consequence: the run waits · kind: question · status: decided A by octocat (`);
+    expect(plan).toContain(OPEN_2);
+    const calls = apiFree(r);
+    expect(calls).toContain("issue edit 42 --add-label jig-overruled");
+    expect(calls.some(c => c.startsWith("workflow run"))).toBe(false);
+  };
+
+  it("records an overrule that names its card", () => {
+    const r = relayRepo({ escalations: [AGENT, OPEN_2] });
+    expectOverruleRecorded(r, record(r, `/decide 2 A card:${selOf([AGENT, OPEN_2])}`));
+  });
+
+  it("records an overrule that named no card, through the first job's answer", () => {
+    const r = relayRepo({ escalations: [AGENT] });
+    const { res, answer } = mark(r, "/decide 2 A");
+    expect(res.status, res.stderr).toBe(0);
+    expect(answer).toBe(`/decide 2 A card:${selOf([AGENT])}`);
+    const seed = join(r.dir, "seed");
+    write(seed, { [PLAN]: fixturePlan([AGENT, OPEN_2]) });
+    git(seed, ["commit", "-q", "-am", "report(fix): escalate Step 2"]);
+    git(seed, ["push", "-q", "origin", BRANCH]);
+    git(r.work, ["checkout", "-q", "-f", "main"]);
+    rmSync(r.ghLog);
+    expectOverruleRecorded(r, record(r, answer!));
+  });
+
+  it("refuses an answer that names no card, as today", () => {
+    const r = relayRepo({ escalations: [AGENT, OPEN_2] });
+    const before = tipOf(r);
+    const { find } = record(r, "/decide 2 A");
+    expect(find.status).toBe(1);
+    expect(apiFree(r)).toEqual([
+      "issue comment 42 --body Not recorded: that answer was written before the question now open (asked 2026-12-24T10:30:00Z). Read it and answer again. To overrule an agent's answer, put that answer's `card:<sel>` right after the letter.",
+    ]);
+    expect(tipOf(r)).toBe(before);
   });
 });
