@@ -300,8 +300,8 @@ at once, and its recording waits on the graph's lock) over having publish merge 
 - [ ] value: `tr '\n' ' ' < README.md | tr -s ' ' | grep -qiF 'one writer at a time' && echo DOCUMENTED || echo MISSING` ⇒ `DOCUMENTED` — the README states the rule · step 3
 - [ ] value: `grep -cF -e '**The relay labels an overrule at once' -e '**One writer at a time on the run branch.**' CHANGELOG.md` ⇒ `2` — the changelog records both changes · step 3
 - [ ] regression: `npx vitest run --config vitest.config.mjs --testTimeout=30000 __tests__/graph.test.ts __tests__/overruleGraph.test.ts __tests__/waveRetry.test.ts __tests__/ciWorkflows.test.ts` — the graph's jobs, its overrule stop and its retried waves keep their pins · step 3
-- [ ] human: A1 — the owner reads and merges the run's pull request and closes the plan's issue
-- [ ] human: A2 — a live overrule posted during a wave is labelled at once and recorded after the run, with no refused push
+- [x] human: A1 — the owner reads and merges the run's pull request and closes the plan's issue
+- [x] human: A2 — a live overrule posted during a wave is labelled at once and recorded after the run, with no refused push
 
 ## Phased steps
 
@@ -538,7 +538,7 @@ at once, and its recording waits on the graph's lock) over having publish merge 
 
 ## Attended follow-up (human)
 
-### A1 — Merge the run's pull request
+### A1 — Merge the run's pull request ✅ DONE (2026-12-24)
 - **What**: read the run's pull request (the `ci/` diff above all) and merge it into `main`. Then close this plan's
   issue: the graph's PR body says only `Refs #<issue>`.
 - **Why a human**: a merge into jig's `main` is the owner's call.
@@ -546,7 +546,7 @@ at once, and its recording waits on the graph's lock) over having publish merge 
 - **When**: pre-merge
 - **Done when**: the pull request is merged and the issue is closed.
 
-### A2 — Re-pin jig and repeat the overrule live
+### A2 — Re-pin jig and repeat the overrule live ✅ DONE (2026-12-24)
 - **What**:
   1. With no graph run active, run `npm run jig:update -- main` at the merge commit. Commit the copy, the lock and
      the re-rendered workflows in one pull request, and merge it.
@@ -568,6 +568,7 @@ at once, and its recording waits on the graph's lock) over having publish merge 
   - that wave's publish pushed and posted its stop comment;
   - the overrule's comment and its `overruled` record follow;
   - the run ids and times are in sprint-decide's A2 notes.
+- **Result**: every line above holds. The run ids and times are in `docs/plans/sprint-decide.md`, A2.
 
 ## Open risks / assumptions
 - GitHub documents FIFO by the time each waiter began waiting, but "ordering is not guaranteed". The plan does not

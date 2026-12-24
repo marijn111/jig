@@ -17,13 +17,8 @@
     ".github/workflows/anvil-step.yml",
     ".github/workflows/decision-relay.yml",
     ".github/workflows/dod-checks.yml",
-    ".github/workflows/factory-decide.yml",
     ".github/workflows/jig-eval.yml",
-    ".github/workflows/live-gate.yml",
-    ".jig/roles/designer.md",
-    ".jig/roles/pm.md",
-    ".jig/roles/po-review.md",
-    ".jig/roles/tech-review.md"
+    ".github/workflows/live-gate.yml"
   ],
   "sha256": {}
 }
