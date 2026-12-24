@@ -925,23 +925,28 @@ describe("live-gate status for a dispatched run", () => {
 
 describe("decision-relay workflow", () => {
   const wf = loadWorkflow<Workflow>("decision-relay.yml");
-  const job = wf.jobs.relay as Job & { concurrency?: unknown };
+  type LockedJob = Omit<Job, "needs"> & { needs?: string; concurrency?: unknown };
+  const first = wf.jobs.relay as LockedJob;
+  const job = wf.jobs.record as LockedJob;
   const stepRun = (name: string) => job.steps.find(s => s.name === name)?.run ?? "";
 
   it("triggers on issue comments only, from an owner, member or collaborator, and ends in an explicit gh workflow run", () => {
     expect(Object.keys(wf.on)).toEqual(["issue_comment"]);
     expect(wf.on.issue_comment.types).toEqual(["created"]);
-    expect(job.if).toBe(`\${{ startsWith(github.event.comment.body, '/decide') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}`);
+    expect(first.if).toBe(`\${{ startsWith(github.event.comment.body, '/decide') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) }}`);
     expect(wf.permissions).toEqual({ contents: "write", issues: "write", actions: "write" });
-    expect(job.permissions).toEqual({ contents: "write", issues: "write", actions: "write" });
+    expect(first.permissions).toEqual({ contents: "read", issues: "write" });
     expect(wf.concurrency).toBeUndefined();
-    expect(job.concurrency).toEqual({ group: "decision-relay-${{ github.event.issue.number }}", "cancel-in-progress": false, queue: "max" });
+    expect(first.concurrency).toEqual({ group: "decision-relay-${{ github.event.issue.number }}", "cancel-in-progress": false, queue: "max" });
+    expect(job.needs).toBe("relay");
+    expect(job.permissions).toEqual({ contents: "write", issues: "write", actions: "write" });
+    expect(job.concurrency).toEqual({ group: "jig-graph-${{ needs.relay.outputs.plan }}", "cancel-in-progress": false, queue: "max" });
     const last = job.steps.at(-1)?.run ?? "";
     expect(last).toContain('gh workflow run anvil-graph.yml -f plan="$PLAN" -f base="$BASE" -f wave="$WAVE"');
     expect(stepRun("Record the decision on the integration branch")).toContain('node "$RUNNER_TEMP/pin/jig/bin/decide.mjs" --plan "$PLAN" --comment "$RUNNER_TEMP/comment.txt" --by "$ACTOR" "${log_args[@]}"');
     expect(stepRun("Pin jig/bin")).toContain(`git show "$GITHUB_SHA:jig.config.json" 2>/dev/null | jq -r '.factory.log // empty'`);
     expect(last).toContain("gh issue edit \"$ISSUE\" --add-label jig-overruled");
-    for (const s of job.steps) if (s.run) expect(s.run).not.toMatch(/\$\{\{/);
+    for (const s of [...first.steps, ...job.steps]) if (s.run) expect(s.run).not.toMatch(/\$\{\{/);
   });
 
   const comment = (login: string, body: string, created_at = "2026-10-12T09:00:00Z") => ({ user: { login }, body, created_at });
@@ -951,7 +956,7 @@ describe("decision-relay workflow", () => {
     writeFileSync(output, "");
     const base = { BIN: r.bin, GH_LOG: r.log, GH_TOKEN: "t", REPO: "o/r", ISSUE: "42", ACTOR: "octocat", COMMENT_AT: "2026-10-12T10:00:00Z", GITHUB_OUTPUT: output, RUNNER_TEMP: r.temp, GH_COMMENTS: JSON.stringify(comments), ...(more as Record<string, string>) };
     const outputs = () => Object.fromEntries(readFileSync(output, "utf8").split("\n").filter(Boolean).map(l => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
-    const find = runScript(stepRun("Find the blocked report this answers"), r.work, base);
+    const find = runScript(stepRun("Find the blocked report this answers"), r.work, { ...base, BODY: said });
     if (find.status !== 0) return { r, find };
     const o = outputs();
     const record = runScript(stepRun("Record the decision on the integration branch"), r.work, { ...base, BODY: said, PLAN: o.plan, BRANCH: o.branch });
@@ -965,6 +970,37 @@ describe("decision-relay workflow", () => {
   const BOT = "github-actions[bot]";
   const log = (r: ReturnType<typeof ciRepo>) => readFileSync(r.log, "utf8").trim().split("\n");
   const gh = (r: ReturnType<typeof ciRepo>) => log(r).filter(l => !l.startsWith("api "));
+
+  it("holds the same pin and find steps in both jobs, but for where the find step's BODY comes from", () => {
+    const strip = (j: LockedJob, name: string) => JSON.stringify(j.steps.find(s => s.name === name) ?? null, (k, v) => (k === "BODY" ? undefined : v));
+    for (const name of ["Pin jig/bin", "Find the blocked report this answers"]) {
+      expect(strip(job, name), name).not.toBe("null");
+      expect(strip(first, name), name).toBe(strip(job, name));
+    }
+    const body = (j: LockedJob, name: string) => j.steps.find(s => s.name === name)?.env?.BODY;
+    expect(body(first, "Find the blocked report this answers")).toBe("${{ github.event.comment.body }}");
+    expect(body(first, "Mark an overrule at once")).toBe("${{ github.event.comment.body }}");
+    for (const name of ["Find the blocked report this answers", "Record the decision on the integration branch"]) {
+      expect(body(job, name), name).toBe("${{ fromJSON(needs.relay.outputs.answer || toJSON(github.event.comment.body)) }}");
+    }
+  });
+
+  it("lets an answer written before the question now open through, in either job, when it names its card", () => {
+    for (const j of [first, job]) {
+      for (const [said, refused] of [["/decide 2 A card:0123abcd-1 go", false], ["/decide 2 A\n(card 0123abcd-1)", false], ["/decide 2 A cards", true]] as const) {
+        const r = ciRepo([OPEN_CACHE]);
+        const output = join(r.dir, "output");
+        writeFileSync(output, "");
+        const find = runScript(j.steps.find(s => s.name === "Find the blocked report this answers")?.run ?? "", r.work, {
+          BIN: r.bin, GH_LOG: r.log, GH_TOKEN: "t", REPO: "o/r", ISSUE: "42", ACTOR: "octocat", BODY: said, COMMENT_AT: "2026-10-12T10:00:00Z", GITHUB_OUTPUT: output, RUNNER_TEMP: r.temp,
+          GH_COMMENTS: JSON.stringify([comment(BOT, MARKER, "2026-10-12T09:00:00Z"), comment(BOT, MARKER, "2026-10-12T10:30:00Z")]),
+        });
+        expect(find.status, said).toBe(refused ? 1 : 0);
+        expect(gh(r).length, said).toBe(refused ? 1 : 0);
+        expect(readFileSync(output, "utf8").includes("plan=docs/plans/fix.md\n"), said).toBe(!refused);
+      }
+    }
+  });
 
   it("records the answer on anvil/<slug> and dispatches the graph again once nothing is open, reading only the bot's newest marker", () => {
     const { r, next } = relay([
@@ -1012,7 +1048,7 @@ describe("decision-relay workflow", () => {
   it("refuses an answer written before the question now open, so a queued repeat cannot answer the question that follows", () => {
     const { r, find } = relay([comment(BOT, MARKER, "2026-10-12T09:00:00Z"), comment(BOT, MARKER, "2026-10-12T10:30:00Z")], "/decide 2 A");
     expect(find.status).toBe(1);
-    expect(gh(r)).toEqual(["issue comment 42 --body Not recorded: that answer was written before the question now open (asked 2026-10-12T10:30:00Z). Read it and answer again."]);
+    expect(gh(r)).toEqual(["issue comment 42 --body Not recorded: that answer was written before the question now open (asked 2026-10-12T10:30:00Z). Read it and answer again. To overrule an agent's answer, put that answer's `card:<sel>` right after the letter."]);
     expect(git(r.origin, ["show", `anvil/fix:${PLAN}`])).toContain("· status: open");
   });
 
