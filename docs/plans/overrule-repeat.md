@@ -51,7 +51,7 @@ expected not to exist.
 
 ## Escalations
 
-- **(Step 1)** Should the heading of docs/overrule-test.md change? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the heading of docs/overrule-test.md as it is; B — use the word Test as the heading of docs/overrule-test.md · default: A · consequence: the heading of docs/overrule-test.md stays as it is · kind: question · status: decided A by agent:pm (2026-12-24)
+- **(Step 1)** Should the heading of docs/overrule-test.md change? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the heading of docs/overrule-test.md as it is; B — use the word Test as the heading of docs/overrule-test.md · default: A · consequence: the heading of docs/overrule-test.md stays as it is · kind: question · status: decided B by marijn111 (2026-12-24)
 
 ## Residuals
 _No residuals at authoring._
@@ -65,3 +65,10 @@ _No residuals at authoring._
 - **Review**: po-review: pass
 - **Review**: tech-review: pass
 - **Decided by**: the pm agent on 2026-12-24, through the factory
+
+### Decision (Step 1) — Human: overrule repeat test
+- **Escalation**: Should the heading of docs/overrule-test.md change? (The worker stopped: its jobs concluded 'worker: failure'.)
+- **Chosen**: B — use the word Test as the heading of docs/overrule-test.md
+- **Overrules**: the pm agent's A
+- **Note**: overrule repeat test
+- **Decided by**: marijn111 on 2026-12-24, through `/decide`

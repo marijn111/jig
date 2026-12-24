@@ -18,7 +18,7 @@
     }
   ],
   "recommended": "A",
-  "status": "answered",
+  "status": "overruled",
   "answer": {
     "letter": "A",
     "actor": {
@@ -40,5 +40,10 @@
     ],
     "at": "2026-12-24T17:22:42.785Z"
   },
-  "cost_usd": 0.48932
+  "cost_usd": 0.48932,
+  "overruled": {
+    "letter": "B",
+    "by": "marijn111",
+    "at": "2026-12-24"
+  }
 }
