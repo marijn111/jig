@@ -586,7 +586,7 @@ describe("anvil-graph workflow", () => {
     expect(Object.keys(wf.on)).toEqual(["workflow_dispatch"]);
     expect(Object.keys(wf.on.workflow_dispatch.inputs).sort()).toEqual(["attempt", "base", "max_parallel", "plan", "prior_runs", "wave", "workers"]);
     expect(wf.permissions).toEqual({ contents: "write", "pull-requests": "write", issues: "write", actions: "write", "id-token": "write" });
-    expect(wf.concurrency).toEqual({ group: "jig-graph-${{ inputs.plan }}", "cancel-in-progress": false });
+    expect(wf.concurrency).toEqual({ group: "jig-graph-${{ inputs.plan }}", "cancel-in-progress": false, queue: "max" });
   });
 
   it("fans the wave out as a matrix of anvil-step calls that does not fail fast and is throttled by max_parallel", () => {
