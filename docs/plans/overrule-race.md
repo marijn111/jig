@@ -300,8 +300,8 @@ at once, and its recording waits on the graph's lock) over having publish merge 
 - [ ] value: `tr '\n' ' ' < README.md | tr -s ' ' | grep -qiF 'one writer at a time' && echo DOCUMENTED || echo MISSING` ⇒ `DOCUMENTED` — the README states the rule · step 3
 - [ ] value: `grep -cF -e '**The relay labels an overrule at once' -e '**One writer at a time on the run branch.**' CHANGELOG.md` ⇒ `2` — the changelog records both changes · step 3
 - [ ] regression: `npx vitest run --config vitest.config.mjs --testTimeout=30000 __tests__/graph.test.ts __tests__/overruleGraph.test.ts __tests__/waveRetry.test.ts __tests__/ciWorkflows.test.ts` — the graph's jobs, its overrule stop and its retried waves keep their pins · step 3
-- [x] human: A1 — the owner reads and merges the run's pull request and closes the plan's issue
-- [x] human: A2 — a live overrule posted during a wave is labelled at once and recorded after the run, with no refused push
+- [ ] human: A1 — the owner reads and merges the run's pull request and closes the plan's issue
+- [ ] human: A2 — a live overrule posted during a wave is labelled at once and recorded after the run, with no refused push
 
 ## Phased steps
 
