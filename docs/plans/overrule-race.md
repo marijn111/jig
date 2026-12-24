@@ -437,7 +437,7 @@ at once, and its recording waits on the graph's lock) over having publish merge 
 - **Verification**: `npx vitest run --config vitest.config.mjs --testTimeout=30000 __tests__/factoryDecideWorkflow.test.ts __tests__/ciWorkflows.test.ts` (`factoryDecideWorkflow.test.ts` needs bash 4 or later, as on the runner); `npm run typecheck` (clean today).
 - **Attended follow-up**: A1, A2
 
-### Step 3 — The graph keeps every waiter, and the rule is pinned
+### Step 3 — The graph keeps every waiter, and the rule is pinned ✅ DONE (2026-12-24)
 - **Objective**: give the graph's lock `queue: max`, let an empty wave defer to a waiting run, let publish cope with a
   moved branch, pin the one-writer rule with a test, and document all three steps.
 - **Files**: `ci/anvil-graph.yml` (🔴 — the run-wide lock), `__tests__/oneWriter.test.ts` (🟢), `__tests__/graph.test.ts` (🟢), `README.md` (🟢), `CHANGELOG.md` (🟢)
@@ -585,6 +585,9 @@ at once, and its recording waits on the graph's lock) over having publish merge 
 - **(→ Step 3)** The factory's `record` job now waits on `jig-graph-<plan>`, so it can wait a whole wave, and `JIG_PAUSE` is read only in its `if:`, before the wait. When the README's factory or "One writer at a time" paragraph describes the wait, say that a recording already waiting on the lock is not stopped by setting `JIG_PAUSE`. Also, when the factory's guard ("Check the plan matches the lock") refuses, it writes nothing on the issue, only an `::error::` in the run's log, as Step 2 specified.
 - **(→ follow-up, no step)** Every `jig-overruled` read in `ci/factory-decide.yml` (both find copies and the new re-read before the dispatch) and in `ci/anvil-graph.yml`'s stop reads `issues/<n>/labels?per_page=100` without `--paginate`, so an issue with more than 100 labels could hide the label. Change them together (the two find copies must stay identical) if that ever matters.
 
+- **(→ follow-up, no step)** publish's "Push the integration branch" (`ci/anvil-graph.yml`) treats a refused push as done when every commit after its own has a subject starting `decide(`, as the plan specifies, without checking which files those commits change. If a hand-pushed `decide(` commit carrying code ever matters, also require `git diff --name-only "$ours" "$tip"` to list only the plan and files under the default branch's `factory.log`, read as the relay's "Pin jig/bin" step reads it.
+- **(→ follow-up, no step)** With `queue: max` on `jig-graph-<plan>`, a hand dispatch of an earlier, finished wave made while a later wave runs is now kept rather than dropped. It runs empty, finds no waiting run of the wave after it (that one already ran), and dispatches it again, so a shadow chain of empty waves and a second report follow. It belongs with the plan's accepted "A duplicate that runs last" risk. If it is seen in practice, have an empty wave also defer when a run of a later wave of the same plan completed after this run was created.
+
 ## Autonomous Decisions (taken during unattended implementation)
 - None yet. Each headless session appends its decisions here.
 
@@ -656,3 +659,45 @@ at once, and its recording waits on the graph's lock) over having publish merge 
 - **Effect on plan**: none — contained within Step 2. The label pagination and the pause both apply beyond this step and are carried as residuals.
 - **Plan impact**: minor
 - **Revisit if**: a project's issues carry more than 100 labels, or a refused factory recording goes unnoticed because it leaves no comment.
+
+### Decision (Step 3) — A failed fetch in publish's push step clears the stale tip
+- **Encountered**: the plan has the push step fetch the branch with `|| true` and read the tip from `refs/remotes/origin/$BRANCH`. When the fetch fails (origin lacks the branch, or the network fails), that ref keeps whatever the job's checkout fetched, so the step would read an old tip as origin's.
+- **Options**: A — on a failed fetch, delete `refs/remotes/origin/$BRANCH` (`|| git update-ref -d … || true`), so the tip reads empty; B — `|| true` as written, keeping a possibly stale tip.
+- **Chosen**: A — the plan's stated intent is that a first wave whose branch origin lacks "reads an empty tip", and that the tip comes from origin only. An empty tip goes straight to `exit 1` with no "moved" line, so a failed fetch can never pass as "already pushed". The "a refusal … on a first wave" test plants a stale tracking ref to pin it. The step also captures `git log --format=%s` into a variable before `grep -qv '^decide('`, instead of piping it, so a `grep -q` that closes the pipe early cannot turn git's SIGPIPE, under `pipefail`, into a false "only recorded answers".
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 3) — Cases in `oneWriter.test.ts` beyond the plan's list
+- **Encountered**: the plan lists the test's cases; a few more pin parts of the same behaviour it does not name.
+- **Options**: A — add them in the same file; B — keep to the listed cases.
+- **Chosen**: A — they cost nothing and close gaps the listed cases leave: the push step's env and its single push line; an unmoved branch pushes as before with no annotation; the "recorded answers" case also runs with an escalation commit under the `decide(` commits (the local branch, not integrate's head, is what must be contained); "never takes an unpushed escalation as pushed" also runs with a `decide(` commit on integrate's head that lacks the local escalation; the empty-wave notice is checked for the `queued`, `pending`, `waiting` and `in_progress` statuses, and the plain-string title match against `docs/plans/fix.md.bak` and an untitled `anvil-graph` run; an unreadable list is checked both as a failing `gh` and as an answer with no `workflow_runs`; with `COUNT=2` no run list is read at all. After review round 1 the file also pins the stop comment's new clause, a `report(fix): re-decide(fix) …` subject (so the `^decide(` anchor matters), no "already carries" line when origin sits at integrate's head, and the warning on a failed fetch, and it scans `ci/*.yaml` too. Each branch of both scripts was mutated once (no fetch, the tip read from `refs/heads`, no ref deletion, every subject accepted, an unanchored `decide(`, no `HEAD_SHA != START` check, no `tip != HEAD_SHA` check, no run-id filter, a prefix title match, every count treated as empty, the old stop-comment clause) and each mutation fails the file. Only `rc == 1` → `rc != 0` survives: it differs only on a grep error (exit 2), which a here-string never produces.
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 3) — Where the README's new text sits, and the residuals it folds
+- **Encountered**: the plan asks for a short "One writer at a time" paragraph "near the graph's numbered list", and two residuals directed at Step 3 ask the README to say that `JIG_PAUSE` does not stop a recording already waiting on the lock, and that the factory's plan guard writes nothing on the issue.
+- **Options**: A — a bold-led paragraph (`**One writer at a time.**`) right after the numbered list, as the section's other paragraphs are (`**An escalation line.**`), and both residual points in the factory paragraph that now describes its wait; B — a new `###` subsection.
+- **Chosen**: A — it matches the section's style and the plan's "paragraph". The factory paragraph links to `#the-graph` for the rule. The first residual (the relay record job's group as Step 1 wrote it) is pinned by `oneWriter.test.ts`, which finds exactly `decision-relay.yml#record` and `factory-decide.yml#record` as the job-level `jig-graph-` groups.
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: none
+- **Revisit if**: n/a
+
+### Decision (Step 3) — Adversarial review: three rounds, should-fix items logged
+- **Encountered**: `ci/anvil-graph.yml` is a 🔴 file, so round 1 ran three `code-review` tiers in parallel on the whole staged diff; later rounds ran one `code-review` at its default model on each fix.
+- **Options**: A — fix the doc and test items, log the rest, and end on the first clean round; B — also change publish's `decide(` test to check the paths the commits change.
+- **Chosen**: A. Per round:
+  - Round 1, tree f4521d400e4e2495155e61e2437a282da3fee28c: code-review opus PASS (0 blockers, 0 should-fix, 5 nits); sonnet PASS (0, 0, 7 nits); haiku CHANGES_REQUESTED (0 blockers, 2 should-fix). Fixed: haiku's "'one writer at a time and a wave never sees it move' and 'so later waves do not run twice' are stated unconditionally", and these nits: the stop comment's new clause was unpinned; the unanchored `decide(` and a dropped `"$tip" != "$HEAD_SHA"` survived mutation; a grep error read as "all decide("; a failed fetch printed no annotation; the scan read only `.yml`; the README's "(a hand dispatch or a re-run queued behind it)" was ambiguous.
+  - Round 2, tree 7abe73c757ee2782bcad82e415cd0bbf14fbf737, code-review (default model): CHANGES_REQUESTED, 0 blockers. It answered "resolved" to every fixed nit and the README half of the haiku item, and "not resolved" to the CHANGELOG half ("does not run every later wave twice" was still unconditional). New nit: the README tied the "treated as pushed" outcome to a foreign push rather than to a re-run of publish. Both fixed.
+  - Round 3, tree e3d9534184954e214d3345f2e551cdfbcfc1bce6, code-review (default model): CHANGES_REQUESTED, 0 blockers, both round-2 items "resolved". It repeated the logged items below and one new optional nit. No item is a correctness or shipped-experience risk, so review ends here.
+- **Logged, not fixed**:
+  - code-review (haiku), should-fix: "The decide-only notice accepts any tip whose commits after the local branch all have subjects starting decide(, without checking what they change or who made them … Require the changed paths to be the plan and the factory.log records only, or get the plan owner to accept subject-only." The plan prescribes the subject-only test, and it opens nothing new: a person with push access can already push anything between waves, and the next wave, the grade and the pull request's review see it. Carried as a follow-up residual.
+  - code-review (opus), nit: "If the push fails transiently after the server accepted it, the tip equals `ours`, and the step prints that the branch 'moved during this wave' when it is our own commit." This follows the plan's order and fails safe.
+  - code-review (opus), nit: "If a person re-dispatches wave N−1 by hand while wave N runs, `queue: max` now keeps it … It finds no waiting 'wave N' run and dispatches wave N, which starts an empty shadow chain one wave behind, ending in a second report." Same class as the plan's accepted "A duplicate that runs last" risk. Carried as a follow-up residual.
+  - code-review (sonnet), nit: "When the tip equals `HEAD_SHA` but differs from START, the 'moved … something outside the graph's lock, or an earlier attempt of this run' error fires on any refusal." This follows the plan, and the wording covers it.
+  - code-review (round 3), nit: "On a first attempt of a wave that ran no step (HEAD_SHA == START == ours), a hand-pushed decide(-only tip gets the 'followed only by recorded answers' notice and exit 0, not 'moved'. On a re-run of an escalated wave the new escalation commit … makes a branch holding the first attempt's escalation plus decide( commits fail with 'already carries … and later commits'". The behaviour is right in both cases (an escalated wave stops at "Stop on an escalation" either way); only the README's split by first attempt and re-run is approximate there.
+  - design-review was not run: the diff touches no UI surface, only a workflow, a test and the docs.
+- **Effect on plan**: none — contained within Step 3.
+- **Plan impact**: minor
+- **Revisit if**: A2's live repeat shows a publish that stopped on "moved during this wave" or "already carries" when only jig's own recordings followed, or a project needs publish to refuse a hand-pushed `decide(` commit.
