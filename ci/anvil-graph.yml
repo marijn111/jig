@@ -1,4 +1,5 @@
 name: anvil-graph
+run-name: anvil-graph ${{ inputs.plan }} wave ${{ inputs.wave }}
 
 # Runs a plan as a graph: one wave of independent steps per run. `plan` computes the wave from the plan's
 # `Depends on` fields (jig/bin/graph.mjs), `steps` fans its unfinished steps out as parallel workers
@@ -78,6 +79,7 @@ permissions:
 concurrency:
   group: jig-graph-${{ inputs.plan }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   plan:
@@ -637,9 +639,36 @@ jobs:
       - name: Push the integration branch
         env:
           BRANCH: ${{ needs.plan.outputs.branch }}
+          START: ${{ needs.plan.outputs.start_ref }}
+          HEAD_SHA: ${{ needs.integrate.outputs.head }}
+          WAVE: ${{ inputs.wave }}
         run: |
           set -euo pipefail
-          git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"
+          if git -c core.hooksPath=/dev/null push origin "refs/heads/$BRANCH:refs/heads/$BRANCH"; then
+            exit 0
+          fi
+          # The tip is read from origin, never from refs/heads/$BRANCH (the commit being pushed); a failed fetch leaves no stale tip.
+          if ! git -c core.hooksPath=/dev/null fetch -q origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; then
+            echo "::warning::the push of $BRANCH was refused, and origin's $BRANCH could not be fetched to see why"
+            git update-ref -d "refs/remotes/origin/$BRANCH" 2>/dev/null || true
+          fi
+          tip="$(git rev-parse -q --verify "refs/remotes/origin/$BRANCH" || true)"
+          ours="$(git rev-parse "refs/heads/$BRANCH")"
+          if [[ -n "$tip" && "$tip" != "$ours" ]] && git merge-base --is-ancestor "$ours" "$tip"; then
+            subjects="$(git log --format=%s "$ours..$tip")"
+            rc=0
+            grep -qv '^decide(' <<< "$subjects" || rc=$?
+            if (( rc == 1 )); then
+              echo "::notice::$BRANCH already carries this wave's work, followed only by recorded answers ($tip)"
+              exit 0
+            fi
+          fi
+          if [[ "$HEAD_SHA" != "$START" && -n "$tip" && "$tip" != "$HEAD_SHA" ]] && git merge-base --is-ancestor "$HEAD_SHA" "$tip"; then
+            echo "::error::$BRANCH already carries this wave's work and later commits ($tip), so this re-run pushes nothing; if a blocked report followed, answer it to go on"
+          elif [[ -n "$tip" && "$tip" != "$START" ]]; then
+            echo "::error::$BRANCH moved during this wave ($START to $tip): something outside the graph's lock, or an earlier attempt of this run, pushed to it, so nothing is pushed now. The steps' work stays on their branches. If a blocked report followed, answer it; otherwise dispatch wave $WAVE again once the branch is settled"
+          fi
+          exit 1
 
       # {{#if config.factory.policy}}
       - name: Stop before a dispatch when a person overruled an agent's answer
@@ -681,7 +710,7 @@ jobs:
           at=$((10#$WAVE))
           [[ "$VERDICT" == RETRY ]] || at=$((at + 1))
           echo "overruled=true" >> "$GITHUB_OUTPUT"
-          body="The graph run stopped before wave $at by an overrule: this issue carries \`jig-overruled\`, so no wave is dispatched on an agent's answer a person overruled. The label is removed now; should it still be there, remove \`jig-overruled\` before you resume the run by hand. Re-running this run's publish job dispatches that wave too, as resuming by hand does."
+          body="The graph run stopped before wave $at by an overrule: this issue carries \`jig-overruled\`, so no wave is dispatched on an agent's answer a person overruled. The label is removed now; should it still be there, remove \`jig-overruled\` before you resume the run by hand. Re-running this run's publish job dispatches that wave too, once \`jig-overruled\` is off this issue: recording the overrule puts it back."
           gh issue comment "$issue" --body "$body" >/dev/null \
             || { echo "::error::could not comment on #$issue that the run stopped before wave $at; the jig-overruled label stays, and the report job reports the stop"; exit 1; }
           gh issue edit "$issue" --remove-label jig-overruled >/dev/null \
@@ -734,7 +763,21 @@ jobs:
           WORKERS: ${{ inputs.workers }}
           MAX_PARALLEL: ${{ inputs.max_parallel }}
           PRIOR_RUNS: ${{ inputs.prior_runs }}
+          COUNT: ${{ needs.plan.outputs.count }}
+          REPO: ${{ github.repository }}
         run: |
+          set -euo pipefail
+          if [[ "$COUNT" == 0 ]]; then
+            rc=0
+            waiting="$(TITLE="anvil-graph $PLAN wave $((WAVE + 1))" gh api "repos/$REPO/actions/workflows/anvil-graph.yml/runs?per_page=100" \
+              --jq '[.workflow_runs[] | select(.status != "completed" and (.id | tostring) != env.GITHUB_RUN_ID and .display_title == env.TITLE)] | length')" || rc=$?
+            if (( rc != 0 )) || [[ ! "$waiting" =~ ^[0-9]+$ ]]; then
+              echo "::warning::could not list the runs of anvil-graph.yml (gh exit $rc), so wave $((WAVE + 1)) is dispatched although a run of it may already be waiting"
+            elif (( waiting > 0 )); then
+              echo "::notice::wave $WAVE ran no step and wave $((WAVE + 1)) of $PLAN is already waiting, so this run dispatches nothing; should that run be cancelled, dispatch wave $((WAVE + 1)) by hand"
+              exit 0
+            fi
+          fi
           gh workflow run anvil-graph.yml --ref "$GITHUB_REF_NAME" -f plan="$PLAN" -f base="$BASE" \
             -f wave="$((WAVE + 1))" -f workers="$WORKERS" -f max_parallel="$MAX_PARALLEL" \
             -f prior_runs="${PRIOR_RUNS:+$PRIOR_RUNS,}$GITHUB_RUN_ID"

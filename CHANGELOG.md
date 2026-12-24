@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **The relay labels an overrule at once and records it after the wave in progress.** An overrule posted while a
+  graph wave ran was recorded on `anvil/<slug>` at once, so the wave's publish push, built on the wave's start, was
+  refused as non-fast-forward: its `jig-overruled` check never ran, the run stopped on a "publish job ended failure"
+  card, the label stayed, and the wave's work was left on its step branches. `decision-relay.yml` now runs as two
+  jobs. `relay` (`contents: read`) asks `decide.mjs` on a scratch checkout whether the answer overrules an agent's
+  and, if it does, labels the issue `jig-overruled` right away; it never writes the run branch. `record` waits on the
+  graph's lock, `jig-graph-<plan>`, finds the blocked report again, refuses one for another plan than its lock's, and
+  records, comments and resumes as before. An answer that names its card is recorded even when the wave ended on a
+  newer question, and `relay` adds the overruled card to an overrule that names none; any other answer older than
+  the open question is refused, and the refusal says how to repeat an overrule. `factory-decide.yml`'s `record` job
+  moves to the same lock, with the same guard, and dispatches nothing when `jig-overruled` lands while it records.
+  **Migration:** none; it takes effect once the next jig:update's workflows are on the default branch.
+- **One writer at a time on the run branch.** The graph's lock, `jig-graph-<plan>`, gains `queue: max`, as the two
+  `record` jobs have, so a wave dispatched behind a waiting recording no longer cancels it, and `anvil-graph.yml`
+  gains `run-name: anvil-graph <plan> wave <N>`. A wave that ran no step dispatches no next wave while a run of that
+  wave is already waiting, so a duplicate dispatch, which `queue: max` now keeps, does not, in the usual order, run
+  every later wave twice; when the runs cannot be listed it dispatches as before. When its push is refused, publish
+  fetches the branch: when it holds publish's own commits followed only by `decide(` commits, publish treats it as
+  pushed and goes on to the label check; otherwise it fails, saying the branch already carries the wave's work and
+  later commits, or that it "moved during this wave" from the wave's start to the tip it names. The stop comment's
+  re-run offer now holds once `jig-overruled` is off the issue. `__tests__/oneWriter.test.ts` pins the rule: every job
+  outside the graph that pushes the run branch waits on `jig-graph-<plan>` with `queue: max`, and no job of the graph
+  names that group.
+  **Migration:** none; it takes effect once the next jig:update's workflows are on the default branch.
 - **An agent's comment opens with a marker line, and an answer is bound to the card it answered.** Every comment
   `agent-record.mjs` writes now starts with `<!-- jig:agent-answer step=<n> card=<sel> letter=<L> -->` for an
   answer or `<!-- jig:agent-referral step=<n> card=<sel> -->` for a referral, then an empty line, then the body as
@@ -25,7 +49,7 @@
   (`contents: read`, `issues: read`) reads the newest blocked report on the issue, pins `jig/bin`, the config, the
   charters, the policy and the decision records from the default branch and the plan from the run's base branch,
   reads the run branch's open escalations as cards and runs the agents on the delegable ones. Its `record` job holds
-  the write token, runs no model, takes the relay's lock, re-derives the cards, records only what still holds,
+  the write token, runs no model, waits on the graph's lock (`jig-graph-<plan>`), re-derives the cards, records only what still holds,
   commits the plan and the records to `anvil/<slug>`, posts one comment per answer or referral, and then posts the
   next blocked report or dispatches the stopped wave. Both jobs skip while the repository variable `JIG_PAUSE` is
   set, and do nothing while the issue carries `jig-overruled`. The README's "Decisions by an agent"
