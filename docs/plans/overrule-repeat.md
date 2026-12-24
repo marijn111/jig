@@ -23,7 +23,7 @@ expected not to exist.
 
 ## Phased steps
 
-### Step 1 — Write the test page and ask one question
+### Step 1 — Write the test page and ask one question ✅ DONE (2026-12-24)
 - **Objective**: create `docs/overrule-test.md` holding one heading, `# Overrule test page`, and nothing else.
   First check the plan's `## Autonomous Decisions` chapter for a `### Decision (Step 1)` entry that answers the
   question below.
