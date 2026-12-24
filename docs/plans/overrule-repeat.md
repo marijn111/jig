@@ -49,6 +49,10 @@ expected not to exist.
 - The run is a test of the graph, not of the steps: it is expected to stop on Step 1's question and, after the
   overrule, before wave 2.
 
+## Escalations
+
+- **(Step 1)** Should the heading of docs/overrule-test.md change? (The worker stopped: its jobs concluded 'worker: failure'.) · options: A — keep the heading of docs/overrule-test.md as it is; B — use the word Test as the heading of docs/overrule-test.md · default: A · consequence: the heading of docs/overrule-test.md stays as it is · kind: question · status: open
+
 ## Residuals
 _No residuals at authoring._
 
