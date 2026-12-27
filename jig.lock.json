@@ -1,6 +1,6 @@
 {
   "repo": "https://github.com/marijn111/jig.git",
-  "ref": "main",
-  "commit": "0879a7442fccd993abee07bcb37a286b72167c06",
-  "tree": "c7a1416ba82dff30d9b51d9916995cc0f550e441"
+  "ref": "v0.4.0",
+  "commit": "bcfcd820e74c17bc531e96cdedb22a543e1d9416",
+  "tree": "f48b38d632d23a067968fbfa06c8c37adad2bd7f"
 }
