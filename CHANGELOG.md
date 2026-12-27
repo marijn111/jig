@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-27)
 
 - **The relay labels an overrule at once and records it after the wave in progress.** An overrule posted while a
   graph wave ran was recorded on `anvil/<slug>` at once, so the wave's publish push, built on the wave's start, was
