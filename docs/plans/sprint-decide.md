@@ -1096,7 +1096,7 @@ Claude Code 2.1.293 and 2.1.309.
   - The clean-up removed the throwaway plans, the canaries, the policy, the log and jig's factory section, so a blocked
     run in jig starts no agent until the owner switches the factory on again.
 
-### A3 — Release, and run jig on it
+### A3 — Release, and run jig on it ✅ DONE (2026-12-27)
 - **What**: as for 0.3.0 (`01cb874`, `557e590`): a release pull request `jig 0.4.0` that sets the version in
   `package.json`, `package-lock.json`, `.claude-plugin/plugin.json` and the README, and renames the changelog's
   `## Unreleased` to `## 0.4.0`; once merged, tag `v0.4.0` on it with that section as the release notes. Then a
