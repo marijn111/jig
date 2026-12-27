@@ -419,9 +419,9 @@ Claude Code 2.1.293 and 2.1.309.
 - [ ] value: `n=0; for t in factory.policy factory.neverDelegate factory.delegable factory.uiPaths factory.budget factory.log jig-overruled 'agent:pm' factory-decide.yml .jig/roles card: handsOrWait; do grep -qF -- "$t" README.md && n=$((n+1)); done; echo $n` ⇒ `12` — the README documents each key, the roles, the overrule and the workflow · step 12
 - [ ] value: `u=$(awk '/^## Unreleased/{on=1;next} /^## /{on=0} on' CHANGELOG.md); n=0; for t in factory-decide.yml 'agent:' jig-overruled session-run; do grep -qF -- "$t" <<<"$u" && n=$((n+1)); done; echo $n` ⇒ `4` — the changelog's Unreleased section names each change · step 12
 - [ ] regression: `npx vitest run --config vitest.config.mjs __tests__/selfContained.test.ts __tests__/entrypoints.test.ts __tests__/adoption.test.ts` — the package, its bins and an adopter's render stay sound · step 12
-- [ ] human: A1 — the run's pull request is read and merged
-- [ ] human: A2 — an agent answer and an overrule are proven live on merged `main`, and the time to an answer is recorded
-- [ ] human: A3 — the release is tagged and jig runs on it
+- [x] human: A1 — the run's pull request is read and merged
+- [x] human: A2 — an agent answer and an overrule are proven live on merged `main`, and the time to an answer is recorded
+- [x] human: A3 — the release is tagged and jig runs on it
 
 ## Phased steps
 
@@ -1096,7 +1096,7 @@ Claude Code 2.1.293 and 2.1.309.
   - The clean-up removed the throwaway plans, the canaries, the policy, the log and jig's factory section, so a blocked
     run in jig starts no agent until the owner switches the factory on again.
 
-### A3 — Release, and run jig on it
+### A3 — Release, and run jig on it ✅ DONE (2026-12-27)
 - **What**: as for 0.3.0 (`01cb874`, `557e590`): a release pull request `jig 0.4.0` that sets the version in
   `package.json`, `package-lock.json`, `.claude-plugin/plugin.json` and the README, and renames the changelog's
   `## Unreleased` to `## 0.4.0`; once merged, tag `v0.4.0` on it with that section as the release notes. Then a
